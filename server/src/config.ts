@@ -1,0 +1,103 @@
+import { z } from "zod";
+
+// Development-only fallbacks. Production refuses to start with any of these values.
+const DEV_KEY = "ZGV2LW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE="; // 32 bytes, base64
+const DEV_SECRET = "dev-only-secret-do-not-use-in-production";
+
+const bool = z
+  .union([z.boolean(), z.string()])
+  .transform((v) => (typeof v === "boolean" ? v : ["1", "true", "yes", "on"].includes(v.toLowerCase())));
+
+const schema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  HOST: z.string().default("127.0.0.1"),
+  PORT: z.coerce.number().int().default(8080),
+  APP_ORIGIN: z.string().default("http://localhost:5173,http://localhost:8080"),
+  PUBLIC_URL: z.string().default("http://localhost:8080"),
+  // Number of reverse proxies in front of the app (e.g. 1 for ngrok or a load balancer), or false.
+  // Only the last N hops of X-Forwarded-For are trusted, so clients can't spoof their IP.
+  TRUST_PROXY: z
+    .union([z.number(), z.string()])
+    .transform((v) => (typeof v === "number" ? v : /^\d+$/.test(v) ? Number(v) : ["true", "1", "yes"].includes(v.toLowerCase()) ? 1 : 0))
+    .default(0),
+  // Where the sandbox provider delivers webhooks: always the API directly, never through a public tunnel.
+  INTERNAL_API_URL: z.string().optional(),
+  LOG_LEVEL: z.string().default("info"),
+
+  DATABASE_URL: z.string().default("postgres://walashy_app:walashy_dev_app@127.0.0.1:5433/walashy"),
+  MIGRATION_DATABASE_URL: z.string().default("postgres://walashy:walashy_dev_owner@127.0.0.1:5433/walashy"),
+  APP_DB_USER: z.string().default("walashy_app"),
+  DB_POOL_MAX: z.coerce.number().int().default(10),
+
+  DATA_ENCRYPTION_KEY: z.string().default(DEV_KEY),
+  LOOKUP_PEPPER: z.string().default(DEV_SECRET),
+  MEDIA_SIGNING_KEY: z.string().default(DEV_SECRET),
+  MEDIA_DIR: z.string().default("./data/media"),
+  MAX_UPLOAD_MB: z.coerce.number().default(12),
+
+  OTP_PROVIDER: z.enum(["dev", "twilio"]).default("dev"),
+  TWILIO_ACCOUNT_SID: z.string().optional(),
+  TWILIO_AUTH_TOKEN: z.string().optional(),
+  TWILIO_VERIFY_SERVICE_SID: z.string().optional(),
+  SMS_PROVIDER: z.enum(["log", "twilio"]).default("log"),
+  TWILIO_FROM_NUMBER: z.string().optional(),
+  DEFAULT_COUNTRY_CODE: z.string().default("+966"),
+
+  PAYMENT_PROVIDER: z.enum(["sandbox"]).default("sandbox"),
+  SANDBOX_WEBHOOK_SECRET: z.string().default(DEV_SECRET),
+  CURRENCY: z.string().length(3).default("SAR"),
+  COUNTRY: z.string().length(2).default("SA"),
+  PLATFORM_FEE_BPS: z.coerce.number().int().min(0).max(5000).default(500),
+  PLATFORM_FEE_FIXED_CENTS: z.coerce.number().int().min(0).default(0),
+  CHECKOUT_RESERVATION_MINUTES: z.coerce.number().int().default(15),
+  PAYOUT_HOLD_DAYS: z.coerce.number().int().default(3),
+
+  AI_PROVIDER: z.enum(["local", "claude", "off"]).default("local"),
+  ANTHROPIC_API_KEY: z.string().optional(),
+  AI_MODEL: z.string().default("claude-opus-5-5"),
+  AI_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+  AI_TIMEOUT_MS: z.coerce.number().int().default(45_000),
+  AI_DAILY_BUDGET_CENTS: z.coerce.number().int().default(500),
+  AI_USER_DAILY_LIMIT: z.coerce.number().int().default(20),
+
+  ADMIN_PHONE: z.string().optional(),
+  ERROR_WEBHOOK_URL: z.string().optional(),
+  SERVE_WEB: bool.default(true),
+  WEB_DIST: z.string().default("../web/dist"),
+});
+
+export type Config = z.infer<typeof schema>;
+
+function load(): Config {
+  const parsed = schema.safeParse(process.env);
+  if (!parsed.success) {
+    console.error("Invalid environment configuration:", z.prettifyError(parsed.error));
+    process.exit(1);
+  }
+  const cfg = parsed.data;
+  if (cfg.NODE_ENV === "production") {
+    const weak = (
+      ["DATA_ENCRYPTION_KEY", "LOOKUP_PEPPER", "MEDIA_SIGNING_KEY", "SANDBOX_WEBHOOK_SECRET"] as const
+    ).filter((k) => cfg[k] === DEV_KEY || cfg[k] === DEV_SECRET);
+    if (weak.length) {
+      console.error(`Refusing to start in production with development secrets: ${weak.join(", ")}`);
+      process.exit(1);
+    }
+    if (cfg.OTP_PROVIDER === "dev") {
+      console.error("Refusing to start in production with OTP_PROVIDER=dev (codes would be exposed).");
+      process.exit(1);
+    }
+  }
+  if (Buffer.from(cfg.DATA_ENCRYPTION_KEY, "base64").length !== 32) {
+    console.error("DATA_ENCRYPTION_KEY must be 32 bytes, base64-encoded (openssl rand -base64 32).");
+    process.exit(1);
+  }
+  if (cfg.AI_PROVIDER === "claude" && !cfg.ANTHROPIC_API_KEY) {
+    console.warn("AI_PROVIDER=claude but ANTHROPIC_API_KEY is not set; the SDK will try other credential sources.");
+  }
+  return cfg;
+}
+
+export const config = load();
+export const isDev = config.NODE_ENV !== "production";
+export const allowedOrigins = config.APP_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean);

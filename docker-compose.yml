@@ -1,0 +1,88 @@
+# Local stack.
+#   Development:  docker compose up -d db        (API/worker/web run on the host with `npm run dev`)
+#   Full app:     docker compose --profile app up -d --build
+#   Public URL:   docker compose --profile app --profile tunnel up -d --build   (needs NGROK_* in .env)
+name: walashy
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://${APP_DB_USER:-walashy_app}:${APP_DB_PASSWORD:-walashy_dev_app}@db:5432/${POSTGRES_DB:-walashy}
+  MIGRATION_DATABASE_URL: postgres://${POSTGRES_USER:-walashy}:${POSTGRES_PASSWORD:-walashy_dev_owner}@db:5432/${POSTGRES_DB:-walashy}
+  INTERNAL_API_URL: http://api:8080
+  MEDIA_DIR: /data/media
+  SEED_OUT_DIR: /tmp/seed
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-walashy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-walashy_dev_owner}
+      POSTGRES_DB: ${POSTGRES_DB:-walashy}
+      APP_DB_USER: ${APP_DB_USER:-walashy_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-walashy_dev_app}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5433}:5432" # host-only; never exposed through the tunnel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    profiles: ["app"]
+    build: .
+    image: walashy-app
+    # Migrations run before the server starts; a failed migration stops the deploy.
+    command: ["sh", "-c", "node dist/migrate.js && node dist/index.js"]
+    env_file: .env
+    environment:
+      <<: *app-env
+      HOST: 0.0.0.0
+      PORT: 8080
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    volumes:
+      - media:/data/media
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+
+  worker:
+    profiles: ["app"]
+    image: walashy-app
+    command: ["node", "dist/worker.js"]
+    env_file: .env
+    environment:
+      <<: *app-env
+    volumes:
+      - media:/data/media
+    depends_on:
+      db: { condition: service_healthy }
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Public HTTPS URL through ngrok (TLS terminates at ngrok; the app sees one trusted proxy hop).
+  tunnel:
+    profiles: ["tunnel"]
+    image: ngrok/ngrok:3
+    command: ["http", "--url=${NGROK_DOMAIN}", "api:8080"]
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN}
+    ports:
+      - "127.0.0.1:4040:4040" # ngrok inspector, host-only
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media:

@@ -1,0 +1,35 @@
+{
+  "name": "walashy",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,worker,web -c green,yellow,cyan \"npm run dev -w server\" \"npm run worker:dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build -w web && npm run build -w server",
+    "lint": "npm run lint -w server && npm run lint -w web",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "test": "npm run test -w server",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build",
+    "db:up": "docker compose up -d db",
+    "migrate": "npm run migrate -w server",
+    "seed": "npm run seed -w server",
+    "up": "docker compose --profile app up -d --build",
+    "up:public": "docker compose --profile app --profile tunnel up -d --build",
+    "down": "docker compose --profile app --profile tunnel down",
+    "seed:docker": "docker compose --profile app exec api node dist/seed.js",
+    "logs": "docker compose --profile app --profile tunnel logs -f --tail=100",
+    "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore.mjs",
+    "restore:verify": "node scripts/restore-verify.mjs",
+    "screenshots": "npm run screenshots -w server"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.6"
+  }
+}

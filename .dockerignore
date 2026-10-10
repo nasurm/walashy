@@ -1,0 +1,11 @@
+**/node_modules
+**/dist
+**/.tesseract-cache
+**/.test-media
+data
+backups
+.git
+.env
+.env.*
+docs/screenshots
+*.log

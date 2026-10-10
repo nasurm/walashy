@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  check:
+    name: Lint, types, tests, build
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: walashy
+          POSTGRES_PASSWORD: walashy_dev_owner
+          POSTGRES_DB: walashy_test
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U walashy" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - name: Create the least-privilege runtime role
+        run: |
+          PGPASSWORD=walashy_dev_owner psql -h 127.0.0.1 -p 5433 -U walashy -d walashy_test -c \
+            "CREATE ROLE walashy_app LOGIN PASSWORD 'walashy_dev_app' NOSUPERUSER NOBYPASSRLS;"
+      - name: Migrations are reviewed and immutable
+        run: |
+          # A released migration must never be edited; new changes go in a new numbered file.
+          git fetch origin main --depth=1 || true
+          if git rev-parse origin/main >/dev/null 2>&1; then
+            changed=$(git diff --name-only --diff-filter=M origin/main -- server/migrations || true)
+            if [ -n "$changed" ]; then echo "Edited released migrations: $changed"; exit 1; fi
+          fi
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Docker image builds
+        run: docker build -t walashy-app:ci .
