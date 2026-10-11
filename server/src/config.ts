@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 // Development-only fallbacks. Production refuses to start with any of these values.
-const DEV_KEY = "ZGV2LW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE="; // 32 bytes, base64
+const DEV_KEY = "ZGV2LW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE="; // 32 bytes, base64 gitleaks:allow (development placeholder, refused in production)
 const DEV_SECRET = "dev-only-secret-do-not-use-in-production";
 
 const bool = z

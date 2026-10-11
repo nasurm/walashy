@@ -1,0 +1,3 @@
+# Known false positive: a development-only placeholder key (base64 of "dev-only-key-do-not-use-in-prod!").
+# server/src/config.ts refuses to start in production while any development value is set.
+195aca5ce4bec37aa89ccf963a2840c5ea16bc68:server/src/config.ts:generic-api-key:4

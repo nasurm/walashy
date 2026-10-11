@@ -251,6 +251,7 @@ const AR: Record<string, string> = {
   "Signing in with a phone number isn't available right now. Use your e-mail instead.": "تسجيل الدخول برقم الجوال غير متاح حالياً. استخدم بريدك الإلكتروني.",
   "The payment page is being prepared. Try again in a moment.": "نجهّز صفحة الدفع. حاول بعد لحظات.",
   "This order can't be paid anymore.": "لم يعد بالإمكان دفع هذا الطلب.",
+  "This picture is too narrow for a banner. Use one at least 800 pixels wide (1600×500 is ideal).": "الصورة ضيقة على البانر. استخدم صورة لا يقل عرضها عن ٨٠٠ بكسل (المثالي ١٦٠٠×٥٠٠).",
   "Refunds are settled by the payment provider automatically.": "تُسوّى المبالغ المستردة تلقائياً عبر مزوّد الدفع.",
   "This refund is already settled.": "تمت تسوية هذا الاسترداد مسبقاً.",
   "This seller hasn't added bank details yet. Ask them to add an IBAN in their account.": "لم يُضف هذا البائع بياناته البنكية بعد. اطلب منه إضافة رقم الآيبان في حسابه.",

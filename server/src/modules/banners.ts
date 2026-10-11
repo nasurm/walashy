@@ -40,7 +40,6 @@ registerTranslations({
   "Give the banner a title. It's read out to people who can't see the picture.": "أعطِ البانر عنواناً، فهو يُقرأ لمن لا يرى الصورة.",
   [MSG.noImage]: "لا توجد صورة لهذا البانر بهذه اللغة.",
   "Links must stay inside the store, like /?brand=Apple or /sell/new.": "يجب أن يبقى الرابط داخل المتجر، مثل ‎/?brand=Apple أو ‎/sell/new.",
-  "This picture is too narrow for a banner. Use one at least 800 pixels wide (1600×500 is ideal).": "الصورة ضيقة على البانر. استخدم صورة لا يقل عرضها عن ٨٠٠ بكسل (المثالي ١٦٠٠×٥٠٠).",
 });
 
 const imageUrl = (id: string, lang: Lang, size: "wide" | "small", version: Date) => `/api/banners/${id}/${lang}/${size}?v=${version.getTime()}`;
