@@ -15,9 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The gitleaks CLI over the whole history (the same command works locally). Unlike gitleaks-action it needs
+      # no extra token permissions on pull requests. Known false positives live in .gitleaksignore.
+      - name: Scan history for secrets
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 detect --source /repo --redact --no-banner -v
 
   check:
     name: Lint, types, tests, build
