@@ -1,7 +1,10 @@
 /**
- * Sample data for local development and demos. Idempotent: does nothing if already seeded.
- * Creates demo users (printed below), listings with generated photos in every required view,
- * an authorized buyer offer, and sample About-screen screenshots in ./seed for the AI flow.
+ * Sample data for local development and demos. Versioned and additive: each version only adds what
+ * is missing, so it is safe to run again and it never wipes data people created by hand.
+ *   v1: demo users, a few listings, one authorized buyer offer, sample About screenshots.
+ *   v2: phones-only catalog (laptops paused), ~40 phones across shops and private sellers, the same
+ *       model from several sellers, new (retail) prices, buyer offers on many phones, completed
+ *       orders with reviews so sellers have ratings.
  * Never run against production.
  */
 import { mkdir, writeFile } from "node:fs/promises";
@@ -15,80 +18,301 @@ import { SYSTEM, one, pool, tx } from "./lib/db.js";
 import { processPhoto } from "./lib/images.js";
 import { normalizePhone } from "./lib/phone.js";
 import { applyPaymentEvent } from "./modules/commerce.js";
-import { PHOTO_VIEWS, buildTitle, productSlug, storageGb, type Category, type Specs } from "./modules/listing-rules.js";
+import { PHOTO_VIEWS, buildTitle, productSlug, storageGb, type Specs } from "./modules/listing-rules.js";
+import { syncCatalog } from "./lib/taxonomy.js";
 
 if (config.NODE_ENV === "production") {
   console.error("Refusing to seed a production database.");
   process.exit(1);
 }
 
+const SEED_VERSION = 2;
+
 // Demo numbers use the reserved-looking +966 50 000 xxxx range. In development no SMS is sent:
 // the code is shown on the sign-in screen.
 const USERS = [
-  { key: "admin", phone: config.ADMIN_PHONE ?? "+966500009999", name: "Walashy Admin", city: "Riyadh", staff: "admin", seller: "unverified", locale: "en" },
+  { key: "admin", phone: config.ADMIN_PHONE ?? "+966500009999", name: "Walashy Admin", city: "الرياض", staff: "admin", seller: "unverified", locale: "ar" },
+  // Shops: many phones, several brands, stock in quantity.
   { key: "nile", phone: "+966500001001", name: "متجر الجوالات", city: "الرياض", staff: null, seller: "verified", locale: "ar" },
+  { key: "jawal", phone: "+966500001004", name: "جوال بلس", city: "جدة", staff: null, seller: "verified", locale: "ar" },
+  { key: "techhub", phone: "+966500001003", name: "ركن التقنية", city: "الدمام", staff: null, seller: "verified", locale: "ar" },
+  // Private sellers: one or two phones each.
   { key: "sara", phone: "+966500001002", name: "سارة", city: "جدة", staff: null, seller: "unverified", locale: "ar" },
-  { key: "techhub", phone: "+966500001003", name: "TechHub Laptops", city: "الدمام", staff: null, seller: "verified", locale: "en" },
+  { key: "khalid", phone: "+966500001005", name: "خالد", city: "الرياض", staff: null, seller: "verified", locale: "ar" },
+  { key: "noura", phone: "+966500001006", name: "نورة", city: "مكة", staff: null, seller: "unverified", locale: "ar" },
+  { key: "fahad", phone: "+966500001007", name: "فهد", city: "المدينة المنورة", staff: null, seller: "unverified", locale: "ar" },
+  // Buyers.
   { key: "omar", phone: "+966500002001", name: "عمر", city: "الرياض", staff: null, seller: "unverified", locale: "ar" },
+  { key: "reem", phone: "+966500002002", name: "ريم", city: "الرياض", staff: null, seller: "unverified", locale: "ar" },
+  { key: "majed", phone: "+966500002003", name: "ماجد", city: "الخبر", staff: null, seller: "unverified", locale: "ar" },
+  { key: "abdullah", phone: "+966500002004", name: "عبدالله", city: "جدة", staff: null, seller: "unverified", locale: "en" },
 ] as const;
+type UserKey = (typeof USERS)[number]["key"];
+
+/** How a phone looks in the generated photos. */
+type Look = {
+  camera: "ip2" | "ip3" | "ip1" | "galaxy" | "galaxyA" | "pixel" | "square" | "circle" | "flip" | "fold";
+  front: "island" | "notch" | "hole" | "home";
+};
+const LOOKS: Record<string, Look> = {
+  "iPhone 16 Pro Max": { camera: "ip3", front: "island" },
+  "iPhone 16 Pro": { camera: "ip3", front: "island" },
+  "iPhone 16": { camera: "ip2", front: "island" },
+  "iPhone 15 Pro Max": { camera: "ip3", front: "island" },
+  "iPhone 15 Pro": { camera: "ip3", front: "island" },
+  "iPhone 15": { camera: "ip2", front: "island" },
+  "iPhone 14 Pro": { camera: "ip3", front: "island" },
+  "iPhone 14": { camera: "ip2", front: "notch" },
+  "iPhone 13": { camera: "ip2", front: "notch" },
+  "iPhone 12": { camera: "ip2", front: "notch" },
+  "iPhone 11": { camera: "ip2", front: "notch" },
+  "iPhone SE (2022)": { camera: "ip1", front: "home" },
+  "Galaxy Z Flip5": { camera: "flip", front: "hole" },
+  "Galaxy Z Fold5": { camera: "fold", front: "hole" },
+  "Galaxy A55": { camera: "galaxyA", front: "hole" },
+  "Galaxy A35": { camera: "galaxyA", front: "hole" },
+  "Pixel 8 Pro": { camera: "pixel", front: "hole" },
+  "Pixel 8": { camera: "pixel", front: "hole" },
+  "Pixel 7a": { camera: "pixel", front: "hole" },
+  "Pixel 7": { camera: "pixel", front: "hole" },
+  "P60 Pro": { camera: "circle", front: "hole" },
+  "nova 12": { camera: "circle", front: "hole" },
+  "OnePlus 12": { camera: "circle", front: "hole" },
+  "Magic6 Pro": { camera: "circle", front: "hole" },
+};
+const lookFor = (brand: string, model: string): Look =>
+  LOOKS[model] ?? (brand === "Samsung" ? { camera: "galaxy", front: "hole" } : brand === "Xiaomi" || brand === "OnePlus" ? { camera: "square", front: "hole" } : { camera: "ip2", front: "notch" });
 
 type L = {
-  seller: (typeof USERS)[number]["key"];
-  category: Category;
-  specs: Record<string, string>;
-  condition: string;
+  seller: UserKey;
+  brand: string;
+  model: string;
+  storage: string;
+  extra?: Record<string, string>;
+  condition: "new" | "like_new" | "good" | "fair" | "for_parts";
   defects?: string;
   accessories: string[];
-  description: string;
-  price: number;
+  description?: string;
+  price: number; // SAR
   qty: number;
   delivery: boolean;
-  fee: number;
+  fee: number; // SAR
+  days?: number;
   color: string;
   ai?: boolean;
+  soldOut?: boolean;
 };
 
-// Prices in halalas (1 SAR = 100).
+// Current new (retail) price in Saudi Arabia, SAR, per model and storage. Used to show savings.
+const NEW_PRICES: Record<string, number> = {
+  "Apple iPhone 16 Pro Max 256": 5599, "Apple iPhone 16 Pro Max 512": 6599, "Apple iPhone 16 Pro 128": 4599, "Apple iPhone 16 128": 3699,
+  "Apple iPhone 15 Pro Max 256": 5099, "Apple iPhone 15 Pro 256": 4699, "Apple iPhone 15 128": 3399, "Apple iPhone 14 Pro 128": 4199,
+  "Apple iPhone 14 128": 2999, "Apple iPhone 13 128": 2699, "Apple iPhone 13 256": 3099, "Apple iPhone 12 64": 2199, "Apple iPhone 11 128": 1999,
+  "Apple iPhone SE (2022) 64": 1799,
+  "Samsung Galaxy S24 Ultra 256": 5199, "Samsung Galaxy S24 256": 3699, "Samsung Galaxy S23 Ultra 256": 4999, "Samsung Galaxy S23 128": 3299,
+  "Samsung Galaxy S21 128": 2999, "Samsung Galaxy A55 128": 1699, "Samsung Galaxy A35 128": 1299, "Samsung Galaxy Z Flip5 256": 4099,
+  "Samsung Galaxy Z Fold5 256": 6999,
+  "Google Pixel 8 Pro 128": 3999, "Google Pixel 8 128": 2899, "Google Pixel 7a 128": 1899, "Google Pixel 7 128": 2499,
+  "OnePlus OnePlus 12 256": 3499, "OnePlus OnePlus 11 256": 2999,
+  "Xiaomi Xiaomi 14 512": 3499, "Xiaomi Xiaomi 13T Pro 512": 2999, "Xiaomi Redmi Note 13 Pro 256": 1299,
+  "Huawei P60 Pro 256": 4299, "Huawei nova 12 256": 1799, "Honor Magic6 Pro 512": 4499,
+};
+const newPrice = (brand: string, model: string, gb: number | null) => NEW_PRICES[`${brand} ${model} ${gb}`];
+
+const BOX = "العلبة الأصلية";
+const CABLE = "الكابل";
+const CHARGER = "الشاحن";
+const CASE = "كفر";
+
+// Prices in SAR (converted to halalas on insert). The first four match the v1 seed and are kept.
 const LISTINGS: L[] = [
-  { seller: "nile", category: "phone", specs: { brand: "Apple", model: "iPhone 13", storage: "128 GB", os_version: "17.5.1", battery_health: "89%" }, condition: "like_new", accessories: ["العلبة الأصلية", "الكابل"], description: "استخدام نظيف مع كفر وحماية شاشة من أول يوم. ضمان فحص ٧ أيام.", price: 159900, qty: 14, delivery: true, fee: 2500, color: "#2b4c7e", ai: true },
-  { seller: "nile", category: "phone", specs: { brand: "Apple", model: "iPhone 13", storage: "256 GB", os_version: "17.4" }, condition: "good", defects: "خدوش خفيفة على الإطار.", accessories: ["الكابل"], description: "", price: 174900, qty: 3, delivery: true, fee: 2500, color: "#7a2b3c" },
-  { seller: "sara", category: "phone", specs: { brand: "Samsung", model: "Galaxy S21", model_number: "SM-G991B", storage: "128 GB", ram: "8 GB", os_version: "Android 14" }, condition: "fair", defects: "شرخ صغير في الزاوية السفلية للزجاج الخلفي. الشاشة سليمة تماماً.", accessories: ["الشاحن"], description: "البطارية ممتازة، الجهاز نظيف.", price: 89900, qty: 1, delivery: false, fee: 0, color: "#3c3c46" },
-  { seller: "sara", category: "phone", specs: { brand: "Google", model: "Pixel 7", storage: "128 GB", color: "Snow" }, condition: "good", accessories: ["العلبة الأصلية", "الشاحن", "الكابل"], description: "", price: 109900, qty: 1, delivery: true, fee: 2000, color: "#d9d4c7" },
-  { seller: "techhub", category: "laptop", specs: { brand: "Lenovo", model: "ThinkPad T14 Gen 2", processor: "Intel Core i5-1145G7", ram: "16 GB", storage: "512 GB", os_version: "Windows 11 Pro", screen_size: "14\"" }, condition: "good", accessories: ["Charger"], description: "Ex-corporate fleet, refurbished and tested. Bulk orders welcome; VAT invoice available.", price: 219900, qty: 25, delivery: true, fee: 0, color: "#202124", ai: true },
-  { seller: "techhub", category: "laptop", specs: { brand: "Apple", model: "MacBook Air", processor: "Apple M1", ram: "8 GB", storage: "256 GB", screen_size: "13.3\"", year: "2020" }, condition: "like_new", accessories: ["Original box", "Charger"], description: "", price: 249900, qty: 2, delivery: true, fee: 3000, color: "#b9bcc2" },
+  // ---- v1 phones (kept) ----
+  { seller: "nile", brand: "Apple", model: "iPhone 13", storage: "128 GB", extra: { os_version: "17.5.1", battery_health: "89%" }, condition: "like_new", accessories: [BOX, CABLE], description: "استخدام نظيف مع كفر وحماية شاشة من أول يوم. ضمان فحص ٧ أيام.", price: 1599, qty: 14, delivery: true, fee: 25, color: "#2b4c7e", ai: true },
+  { seller: "nile", brand: "Apple", model: "iPhone 13", storage: "256 GB", extra: { os_version: "17.4" }, condition: "good", defects: "خدوش خفيفة على الإطار.", accessories: [CABLE], price: 1749, qty: 3, delivery: true, fee: 25, color: "#7a2b3c" },
+  { seller: "sara", brand: "Samsung", model: "Galaxy S21", storage: "128 GB", extra: { model_number: "SM-G991B", ram: "8 GB", os_version: "Android 14" }, condition: "fair", defects: "شرخ صغير في الزاوية السفلية للزجاج الخلفي. الشاشة سليمة تماماً.", accessories: [CHARGER], description: "البطارية ممتازة، الجهاز نظيف.", price: 899, qty: 1, delivery: false, fee: 0, color: "#3c3c46" },
+  { seller: "sara", brand: "Google", model: "Pixel 7", storage: "128 GB", extra: { color: "Snow" }, condition: "good", accessories: [BOX, CHARGER, CABLE], price: 1099, qty: 1, delivery: true, fee: 20, color: "#e4e0d6" },
+
+  // ---- متجر الجوالات (Riyadh): iPhone specialist, bulk stock ----
+  { seller: "nile", brand: "Apple", model: "iPhone 16 Pro Max", storage: "256 GB", extra: { battery_health: "100%", color: "Desert Titanium" }, condition: "like_new", accessories: [BOX, CABLE], description: "مستخدم أسبوعين فقط، تم الاستبدال بلون آخر. ضمان أبل ساري.", price: 4699, qty: 2, delivery: true, fee: 0, color: "#bfa48f", ai: true },
+  { seller: "nile", brand: "Apple", model: "iPhone 16 Pro", storage: "128 GB", extra: { color: "Natural Titanium" }, condition: "new", accessories: [BOX, CABLE], description: "جديد بالكرتونة، مختوم. فاتورة ضريبية.", price: 4399, qty: 3, delivery: true, fee: 0, color: "#c2bcb2" },
+  { seller: "nile", brand: "Apple", model: "iPhone 15 Pro", storage: "256 GB", extra: { battery_health: "91%", color: "Natural Titanium" }, condition: "good", defects: "آثار استخدام خفيفة على الحواف.", accessories: [CABLE], price: 3299, qty: 4, delivery: true, fee: 25, color: "#a9a49b", ai: true },
+  { seller: "nile", brand: "Apple", model: "iPhone 14", storage: "128 GB", extra: { battery_health: "86%" }, condition: "good", accessories: [CABLE], description: "أجهزة مفحوصة بالكامل، البطارية فوق ٨٥٪.", price: 1899, qty: 6, delivery: true, fee: 25, color: "#2e3239" },
+  { seller: "nile", brand: "Apple", model: "iPhone 12", storage: "64 GB", extra: { battery_health: "81%" }, condition: "fair", defects: "خدش واضح على الشاشة لا يؤثر على اللمس.", accessories: [], price: 1099, qty: 2, delivery: true, fee: 25, color: "#e9e9eb" },
+  { seller: "nile", brand: "Apple", model: "iPhone 11", storage: "128 GB", extra: { battery_health: "84%" }, condition: "good", accessories: [CABLE], description: "سعر خاص عند شراء ٣ قطع أو أكثر.", price: 949, qty: 5, delivery: true, fee: 25, color: "#c9b8de" },
+  { seller: "nile", brand: "Apple", model: "iPhone SE (2022)", storage: "64 GB", extra: { battery_health: "95%" }, condition: "like_new", accessories: [BOX], price: 899, qty: 3, delivery: true, fee: 25, color: "#9e1b2c" },
+
+  // ---- جوال بلس (Jeddah): Samsung first, also some iPhone and Xiaomi ----
+  { seller: "jawal", brand: "Samsung", model: "Galaxy S24 Ultra", storage: "256 GB", extra: { ram: "12 GB", color: "Titanium Gray" }, condition: "like_new", accessories: [BOX, CABLE, "القلم"], description: "مع القلم الأصلي، بدون أي خدوش.", price: 3899, qty: 3, delivery: true, fee: 30, color: "#8b8a86", ai: true },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy S24", storage: "256 GB", extra: { ram: "8 GB", color: "Cobalt Violet" }, condition: "good", accessories: [CABLE], price: 2499, qty: 2, delivery: true, fee: 30, color: "#5b4e7a" },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy S23 Ultra", storage: "256 GB", extra: { ram: "12 GB", color: "Green" }, condition: "good", defects: "خدش صغير قرب الكاميرا.", accessories: [CABLE], price: 2899, qty: 2, delivery: true, fee: 30, color: "#3f4f43" },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy S23", storage: "128 GB", extra: { color: "Cream" }, condition: "like_new", accessories: [BOX, CABLE], price: 1999, qty: 4, delivery: true, fee: 30, color: "#ece5d6" },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy A55", storage: "128 GB", extra: { color: "Awesome Navy" }, condition: "new", accessories: [BOX, CABLE], description: "جديد مختوم، ضمان الوكيل سنتين. خصم للكميات.", price: 1399, qty: 10, delivery: true, fee: 0, color: "#2c3550" },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy A35", storage: "128 GB", extra: { color: "Ice Blue" }, condition: "like_new", accessories: [BOX], price: 949, qty: 6, delivery: true, fee: 0, color: "#c4d8e6" },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy Z Flip5", storage: "256 GB", extra: { color: "Mint" }, condition: "good", accessories: [BOX, CABLE], price: 2199, qty: 1, delivery: true, fee: 30, color: "#cfe5d6" },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy Z Fold5", storage: "256 GB", extra: { color: "Icy Blue" }, condition: "fair", defects: "أثر خفيف على خط الطي الداخلي، لا يظهر والشاشة تعمل.", accessories: [BOX], price: 3499, qty: 1, delivery: true, fee: 30, color: "#b7c7d6" },
+  { seller: "jawal", brand: "Apple", model: "iPhone 15", storage: "128 GB", extra: { battery_health: "96%", color: "Pink" }, condition: "like_new", accessories: [BOX, CABLE], price: 2799, qty: 3, delivery: true, fee: 30, color: "#f0cfd3" },
+  { seller: "jawal", brand: "Apple", model: "iPhone 16", storage: "128 GB", extra: { color: "Ultramarine" }, condition: "like_new", accessories: [BOX, CABLE], price: 3299, qty: 1, delivery: true, fee: 30, color: "#5b6fd6", soldOut: true },
+  { seller: "jawal", brand: "Xiaomi", model: "Redmi Note 13 Pro", storage: "256 GB", extra: { ram: "8 GB", color: "Aurora Purple" }, condition: "new", accessories: [BOX, CHARGER], price: 1099, qty: 8, delivery: true, fee: 0, color: "#8b78b8" },
+
+  // ---- ركن التقنية (Dammam): Android and refurbished ----
+  { seller: "techhub", brand: "Google", model: "Pixel 8 Pro", storage: "128 GB", extra: { color: "Bay" }, condition: "like_new", accessories: [BOX, CABLE], description: "نسخة أمريكية، يدعم الشبكات السعودية.", price: 2699, qty: 2, delivery: true, fee: 0, color: "#8fb6d9", ai: true },
+  { seller: "techhub", brand: "Google", model: "Pixel 8", storage: "128 GB", extra: { color: "Hazel" }, condition: "good", accessories: [CABLE], price: 1799, qty: 3, delivery: true, fee: 0, color: "#8e9285" },
+  { seller: "techhub", brand: "Google", model: "Pixel 7a", storage: "128 GB", extra: { color: "Sea" }, condition: "good", accessories: [CABLE], price: 1099, qty: 4, delivery: true, fee: 0, color: "#a9c4d6" },
+  { seller: "techhub", brand: "OnePlus", model: "OnePlus 12", storage: "256 GB", extra: { ram: "12 GB", color: "Flowy Emerald" }, condition: "like_new", accessories: [BOX, CHARGER], price: 2599, qty: 2, delivery: true, fee: 0, color: "#2f5e4e" },
+  { seller: "techhub", brand: "OnePlus", model: "OnePlus 11", storage: "256 GB", extra: { ram: "16 GB", color: "Titan Black" }, condition: "good", accessories: [CHARGER], price: 1699, qty: 1, delivery: true, fee: 0, color: "#2a2b2e" },
+  { seller: "techhub", brand: "Xiaomi", model: "Xiaomi 14", storage: "512 GB", extra: { ram: "12 GB", color: "Jade Green" }, condition: "like_new", accessories: [BOX, CHARGER], price: 2499, qty: 2, delivery: true, fee: 0, color: "#6c8f7e" },
+  { seller: "techhub", brand: "Xiaomi", model: "Xiaomi 13T Pro", storage: "512 GB", extra: { ram: "12 GB", color: "Alpine Blue" }, condition: "good", accessories: [CHARGER], price: 1799, qty: 2, delivery: true, fee: 0, color: "#5d7fa3" },
+  { seller: "techhub", brand: "Honor", model: "Magic6 Pro", storage: "512 GB", extra: { ram: "12 GB", color: "Epi Green" }, condition: "like_new", accessories: [BOX, CHARGER], price: 3199, qty: 1, delivery: true, fee: 0, color: "#6b8a6f" },
+  { seller: "techhub", brand: "Apple", model: "iPhone 13", storage: "128 GB", extra: { battery_health: "83%" }, condition: "good", accessories: [CABLE], description: "مجدد ومفحوص، ضمان المتجر ٣ أشهر.", price: 1499, qty: 5, delivery: true, fee: 0, color: "#394c3f" },
+  { seller: "techhub", brand: "Samsung", model: "Galaxy S23", storage: "128 GB", extra: { color: "Phantom Black" }, condition: "good", accessories: [CABLE], price: 1799, qty: 2, delivery: true, fee: 0, color: "#2b2b2e" },
+
+  // ---- Private sellers ----
+  { seller: "khalid", brand: "Apple", model: "iPhone 15 Pro Max", storage: "256 GB", extra: { battery_health: "91%", color: "Black Titanium" }, condition: "good", defects: "آثار خفيفة على الإطار من الكفر.", accessories: [BOX, CABLE], description: "الجهاز شخصي، أبيعه لأني اشتريت الجديد. الاستلام في حي الملقا.", price: 3799, qty: 1, delivery: false, fee: 0, color: "#3b3a38" },
+  { seller: "khalid", brand: "Apple", model: "iPhone 14 Pro", storage: "128 GB", extra: { battery_health: "88%", color: "Deep Purple" }, condition: "like_new", accessories: [BOX], price: 2799, qty: 1, delivery: true, fee: 25, color: "#4a3f55" },
+  { seller: "noura", brand: "Apple", model: "iPhone 13", storage: "128 GB", extra: { battery_health: "90%", color: "Pink" }, condition: "like_new", accessories: [BOX, CABLE, CASE], description: "استخدام بنت، نظيف جداً ومعه كفرين.", price: 1550, qty: 1, delivery: true, fee: 20, color: "#f3d6d8" },
+  { seller: "noura", brand: "Huawei", model: "P60 Pro", storage: "256 GB", extra: { ram: "8 GB", color: "Rococo Pearl" }, condition: "good", accessories: [BOX, CHARGER], price: 1999, qty: 1, delivery: false, fee: 0, color: "#ece6dc" },
+  { seller: "fahad", brand: "Samsung", model: "Galaxy S24 Ultra", storage: "256 GB", extra: { ram: "12 GB", color: "Titanium Violet" }, condition: "good", accessories: [CABLE], price: 3599, qty: 1, delivery: true, fee: 30, color: "#4d4559" },
+  { seller: "fahad", brand: "Apple", model: "iPhone 12", storage: "64 GB", condition: "for_parts", defects: "الشاشة مكسورة واللمس لا يعمل. اللوحة الأم سليمة والجهاز يشتغل.", accessories: [], description: "مناسب للمحلات أو لقطع الغيار.", price: 399, qty: 1, delivery: true, fee: 20, color: "#1f3b5c" },
+  { seller: "fahad", brand: "Huawei", model: "nova 12", storage: "256 GB", extra: { color: "Black" }, condition: "like_new", accessories: [BOX, CHARGER], price: 1199, qty: 1, delivery: true, fee: 20, color: "#1c1d20" },
 ];
 
-function deviceSvg(category: Category, view: string, color: string, label: string) {
+// Buyer offers (bids). Each is authorized through the sandbox, like a real card hold.
+const OFFERS: { buyer: UserKey; brand: string; model: string; gb: number; price: number; qty: number; cond: string; mode: "pickup" | "delivery" | "either"; city: string; fee: number; hours: number }[] = [
+  { buyer: "omar", brand: "Apple", model: "iPhone 13", gb: 128, price: 1500, qty: 2, cond: "good", mode: "either", city: "الرياض", fee: 25, hours: 72 },
+  { buyer: "majed", brand: "Apple", model: "iPhone 13", gb: 128, price: 1400, qty: 10, cond: "good", mode: "delivery", city: "الخبر", fee: 50, hours: 120 },
+  { buyer: "reem", brand: "Apple", model: "iPhone 15 Pro", gb: 256, price: 3100, qty: 1, cond: "like_new", mode: "delivery", city: "الرياض", fee: 30, hours: 48 },
+  { buyer: "reem", brand: "Apple", model: "iPhone 16 Pro Max", gb: 256, price: 4400, qty: 1, cond: "like_new", mode: "either", city: "الرياض", fee: 30, hours: 72 },
+  { buyer: "omar", brand: "Apple", model: "iPhone 16 Pro Max", gb: 512, price: 5200, qty: 1, cond: "like_new", mode: "either", city: "الرياض", fee: 30, hours: 96 },
+  { buyer: "omar", brand: "Apple", model: "iPhone 14 Pro", gb: 128, price: 2600, qty: 1, cond: "like_new", mode: "pickup", city: "الرياض", fee: 0, hours: 48 },
+  { buyer: "abdullah", brand: "Apple", model: "iPhone 11", gb: 128, price: 850, qty: 3, cond: "good", mode: "pickup", city: "جدة", fee: 0, hours: 72 },
+  { buyer: "majed", brand: "Samsung", model: "Galaxy A55", gb: 128, price: 1250, qty: 5, cond: "new", mode: "delivery", city: "الخبر", fee: 0, hours: 120 },
+  { buyer: "majed", brand: "Samsung", model: "Galaxy S24 Ultra", gb: 256, price: 3400, qty: 1, cond: "good", mode: "delivery", city: "الخبر", fee: 30, hours: 72 },
+  { buyer: "reem", brand: "Samsung", model: "Galaxy Z Flip5", gb: 256, price: 1900, qty: 1, cond: "good", mode: "delivery", city: "الرياض", fee: 30, hours: 48 },
+  { buyer: "abdullah", brand: "Google", model: "Pixel 8 Pro", gb: 128, price: 2400, qty: 1, cond: "good", mode: "delivery", city: "جدة", fee: 0, hours: 96 },
+  { buyer: "abdullah", brand: "Xiaomi", model: "Xiaomi 14", gb: 512, price: 2200, qty: 1, cond: "like_new", mode: "delivery", city: "جدة", fee: 0, hours: 72 },
+];
+
+// Completed sales with reviews, so sellers carry real ratings. [seller, buyer, listing model, rating, review]
+const REVIEWS: [UserKey, UserKey, string, number, string][] = [
+  ["nile", "omar", "iPhone 14", 5, "الجهاز مطابق للوصف تماماً، والتوصيل خلال يومين."],
+  ["nile", "reem", "iPhone 11", 5, "تعامل راقي وسرعة في الرد."],
+  ["nile", "majed", "iPhone 13", 4, "ممتاز، البطارية أقل بقليل من المذكور لكن الجهاز نظيف."],
+  ["nile", "abdullah", "iPhone SE (2022)", 5, "Exactly as described, fast delivery to Jeddah."],
+  ["jawal", "reem", "Galaxy S23", 5, "الجهاز كأنه جديد، أنصح بالتعامل معهم."],
+  ["jawal", "omar", "Galaxy A35", 4, "جيد جداً، تأخر الشحن يوم واحد."],
+  ["jawal", "majed", "Galaxy A55", 5, "اشتريت ٥ أجهزة للمكتب وكلها مختومة."],
+  ["techhub", "abdullah", "Pixel 7a", 5, "Well tested and packed carefully."],
+  ["techhub", "omar", "Pixel 8", 5, "سعر ممتاز مقارنة بالسوق."],
+  ["techhub", "reem", "OnePlus 11", 4, "الجهاز ممتاز، العلبة غير أصلية."],
+  ["khalid", "omar", "iPhone 14 Pro", 5, "شخص أمين والجهاز نظيف جداً."],
+];
+
+// ---------------------------------------------------------------------------
+// Generated studio photos
+// ---------------------------------------------------------------------------
+/** Lightens (amount > 0) or darkens (amount < 0) a #rrggbb colour. */
+function shade(hex: string, amount: number) {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = (v: number) => Math.round(Math.min(255, Math.max(0, amount >= 0 ? v + (255 - v) * amount : v * (1 + amount))));
+  return `#${[n >> 16, (n >> 8) & 255, n & 255].map((v) => ch(v).toString(16).padStart(2, "0")).join("")}`;
+}
+
+const lens = (x: number, y: number, r: number, color: string) =>
+  `<circle cx="${x}" cy="${y}" r="${r}" fill="#121318" stroke="${shade(color, -0.35)}" stroke-width="${r * 0.22}"/><circle cx="${x}" cy="${y}" r="${r * 0.45}" fill="#25304a"/><circle cx="${x - r * 0.2}" cy="${y - r * 0.2}" r="${r * 0.13}" fill="#fff" opacity=".55"/>`;
+
+/** Phone drawn centred on (0, 0), 340 × 680. `id` keeps gradient ids unique when two phones share an image. */
+function phoneBack(look: Look, color: string, id: string) {
+  const mod = shade(color, -0.12);
+  const body = `<rect x="-170" y="-340" width="340" height="680" rx="54" fill="url(#body${id})"/><rect x="-170" y="-340" width="340" height="680" rx="54" fill="url(#glare${id})"/>`;
+  let cam = "";
+  switch (look.camera) {
+    case "ip3":
+      cam = `<rect x="-152" y="-322" width="164" height="164" rx="40" fill="${mod}" stroke="${shade(color, 0.25)}" stroke-width="3"/>${lens(-112, -282, 30, color)}${lens(-112, -198, 30, color)}${lens(-40, -240, 30, color)}<circle cx="-36" cy="-180" r="9" fill="#f3e9c8"/>`;
+      break;
+    case "ip2":
+      cam = `<rect x="-152" y="-322" width="140" height="140" rx="36" fill="${mod}" stroke="${shade(color, 0.25)}" stroke-width="3"/>${lens(-116, -286, 28, color)}${lens(-48, -218, 28, color)}<circle cx="-46" cy="-286" r="8" fill="#f3e9c8"/>`;
+      break;
+    case "ip1":
+      cam = `${lens(-128, -298, 20, color)}<circle cx="-92" cy="-298" r="7" fill="#f3e9c8"/>`;
+      break;
+    case "galaxy":
+      cam = `${lens(-118, -290, 26, color)}${lens(-118, -218, 26, color)}${lens(-118, -146, 26, color)}<circle cx="-66" cy="-290" r="7" fill="#f3e9c8"/>`;
+      break;
+    case "galaxyA":
+      cam = `<rect x="-148" y="-322" width="62" height="200" rx="31" fill="${mod}"/>${lens(-117, -290, 22, color)}${lens(-117, -222, 22, color)}${lens(-117, -154, 22, color)}`;
+      break;
+    case "pixel":
+      cam = `<rect x="-170" y="-262" width="340" height="78" fill="${shade(color, -0.5)}"/><rect x="-128" y="-250" width="170" height="54" rx="27" fill="#0d0e12"/>${lens(-98, -223, 20, "#222")}${lens(-46, -223, 20, "#222")}${lens(6, -223, 14, "#222")}`;
+      break;
+    case "square":
+      cam = `<rect x="-152" y="-322" width="176" height="176" rx="34" fill="${shade(color, -0.4)}"/>${lens(-108, -278, 30, color)}${lens(-24, -278, 30, color)}${lens(-108, -194, 30, color)}${lens(-24, -194, 22, color)}`;
+      break;
+    case "circle":
+      cam = `<circle cx="0" cy="-212" r="98" fill="${shade(color, -0.45)}" stroke="${shade(color, 0.3)}" stroke-width="6"/>${lens(-38, -246, 26, color)}${lens(38, -246, 26, color)}${lens(-38, -176, 26, color)}${lens(38, -176, 20, color)}`;
+      break;
+    case "flip":
+      cam = `<rect x="-150" y="-320" width="300" height="250" rx="34" fill="#0c0d10"/>${lens(-104, -276, 24, "#222")}${lens(-40, -276, 24, "#222")}<rect x="-170" y="-6" width="340" height="12" fill="${shade(color, -0.3)}"/>`;
+      break;
+    case "fold":
+      cam = `${lens(-118, -290, 24, color)}${lens(-118, -224, 24, color)}${lens(-118, -158, 24, color)}<rect x="-4" y="-340" width="8" height="680" fill="${shade(color, -0.3)}"/>`;
+      break;
+  }
+  return body + cam;
+}
+
+function phoneFront(look: Look, color: string, id: string, on: boolean) {
+  const screen = on ? `fill="url(#wall${id})"` : `fill="#0b0c0f"`;
+  const top = look.front === "home" ? -260 : -326;
+  const height = look.front === "home" ? 520 : 652;
+  let cut: string;
+  if (look.front === "island") cut = `<rect x="-52" y="-310" width="104" height="30" rx="15" fill="#000"/>`;
+  else if (look.front === "notch") cut = `<path d="M-78 -326h156v10a22 22 0 0 1 -22 22h-112a22 22 0 0 1 -22 -22z" fill="#000"/>`;
+  else if (look.front === "hole") cut = `<circle cx="0" cy="-300" r="12" fill="#000"/>`;
+  else cut = `<circle cx="0" cy="300" r="26" fill="none" stroke="${shade(color, -0.3)}" stroke-width="4"/>`;
+  const icons = on
+    ? Array.from({ length: 16 }, (_, i) => `<rect x="${-118 + (i % 4) * 64}" y="${-210 + Math.floor(i / 4) * 78}" width="44" height="44" rx="12" fill="#ffffff" opacity="${0.55 + (i % 3) * 0.12}"/>`).join("") +
+      `<rect x="-130" y="${top + height - 108}" width="260" height="76" rx="26" fill="#ffffff33"/>`
+    : "";
+  const bodyFill = look.front === "home" ? color : "#15161a";
+  return `<rect x="-170" y="-340" width="340" height="680" rx="54" fill="${bodyFill}" stroke="url(#body${id})" stroke-width="10"/><rect x="-156" y="${top}" width="312" height="${height}" rx="${look.front === "home" ? 6 : 42}" ${screen}/>${icons}${cut}<rect x="-156" y="${top}" width="312" height="${height}" rx="42" fill="url(#glare${id})"/>`;
+}
+
+function defsFor(id: string, color: string) {
+  return `<linearGradient id="body${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${shade(color, 0.32)}"/><stop offset=".55" stop-color="${color}"/><stop offset="1" stop-color="${shade(color, -0.25)}"/></linearGradient>
+    <linearGradient id="glare${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".2"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="wall${id}" x1="0" y1="0" x2=".6" y2="1"><stop offset="0" stop-color="${shade(color, -0.45)}"/><stop offset=".55" stop-color="${shade(color, -0.05)}"/><stop offset="1" stop-color="${shade(color, 0.45)}"/></linearGradient>`;
+}
+
+function deviceSvg(look: Look, view: string, color: string) {
   const W = 1200;
   const H = 900;
-  const bg = `<rect width="${W}" height="${H}" fill="#e9e6df"/><rect y="${H * 0.72}" width="${W}" height="${H * 0.28}" fill="#dcd8cf"/>`;
-  const screenOn = `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a7bd5"/><stop offset="1" stop-color="#00d2a8"/></linearGradient></defs>`;
-  let body: string;
-  if (category === "phone") {
-    if (view === "left" || view === "right") {
-      body = `<rect x="560" y="140" width="80" height="620" rx="30" fill="${color}"/><rect x="${view === "left" ? 548 : 640}" y="280" width="12" height="70" rx="4" fill="#555"/><rect x="${view === "left" ? 548 : 640}" y="370" width="12" height="110" rx="4" fill="#555"/>`;
-    } else if (view === "back") {
-      body = `<rect x="430" y="110" width="340" height="680" rx="52" fill="${color}"/><rect x="460" y="140" width="150" height="150" rx="34" fill="#00000033"/><circle cx="505" cy="185" r="32" fill="#111"/><circle cx="565" cy="245" r="32" fill="#111"/><circle cx="600" cy="560" r="36" fill="#ffffff22"/>`;
-    } else {
-      const screen = view === "screen_on" ? `fill="url(#g)"` : `fill="#0c0d10"`;
-      const icons = view === "screen_on" ? Array.from({ length: 16 }, (_, i) => `<rect x="${478 + (i % 4) * 66}" y="${230 + Math.floor(i / 4) * 80}" width="46" height="46" rx="12" fill="#ffffffaa"/>`).join("") : "";
-      body = `${screenOn}<rect x="430" y="110" width="340" height="680" rx="52" fill="${color}"/><rect x="446" y="126" width="308" height="648" rx="40" ${screen}/>${icons}<rect x="560" y="140" width="80" height="22" rx="11" fill="#000"/>`;
-    }
+  const defs = `<defs>
+    <radialGradient id="bgr" cx="50%" cy="30%" r="80%"><stop offset="0" stop-color="#f8f8fa"/><stop offset="1" stop-color="#f5f5f7"/></radialGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="18"/></filter>
+    ${defsFor("a", color)}${defsFor("b", color)}
+  </defs>`;
+  const shadow = (cx: number, rx: number) => `<ellipse cx="${cx}" cy="805" rx="${rx}" ry="24" fill="#000" opacity=".14" filter="url(#soft)"/>`;
+  let scene: string;
+  if (view === "front") {
+    // Cover shot: back and front together, the way phones are photographed for a shop window.
+    scene = `${shadow(500, 150)}${shadow(700, 150)}<g transform="translate(505 455) rotate(-7) scale(.95)">${phoneBack(look, color, "a")}</g><g transform="translate(700 470) rotate(5) scale(.95)">${phoneFront(look, color, "b", true)}</g>`;
+  } else if (view === "back" || view === "damage") {
+    const crack = view === "damage" ? `<path d="M40 210 l-30 40 l25 20 l-40 60 M5 250 l-45 10" stroke="#fff" stroke-width="3" fill="none" opacity=".75"/>` : "";
+    scene = `${shadow(600, 190)}<g transform="translate(600 450)">${phoneBack(look, color, "a")}${crack}</g>`;
+  } else if (view === "left" || view === "right") {
+    const btn = view === "left" ? -52 : 40;
+    scene = `${shadow(600, 70)}<g transform="translate(600 450)"><rect x="-40" y="-340" width="80" height="680" rx="32" fill="url(#bodya)"/><rect x="${btn}" y="-190" width="12" height="70" rx="4" fill="${shade(color, -0.35)}"/><rect x="${btn}" y="-100" width="12" height="110" rx="4" fill="${shade(color, -0.35)}"/></g>`;
   } else {
-    if (view === "lid") body = `<rect x="250" y="220" width="700" height="460" rx="24" fill="${color}"/><circle cx="600" cy="450" r="40" fill="#ffffff22"/>`;
-    else if (view === "keyboard") body = `<rect x="200" y="200" width="800" height="520" rx="20" fill="${color}"/>${Array.from({ length: 48 }, (_, i) => `<rect x="${240 + (i % 12) * 60}" y="${240 + Math.floor(i / 12) * 60}" width="50" height="50" rx="6" fill="#ffffff22"/>`).join("")}<rect x="460" y="520" width="280" height="170" rx="12" fill="#ffffff18"/>`;
-    else if (view === "ports_left" || view === "ports_right") body = `<rect x="150" y="380" width="900" height="70" rx="14" fill="${color}"/>${[0, 1, 2].map((i) => `<rect x="${view === "ports_left" ? 220 + i * 110 : 760 + i * 90}" y="400" width="70" height="26" rx="8" fill="#111"/>`).join("")}`;
-    else if (view === "bottom") body = `<rect x="250" y="220" width="700" height="460" rx="24" fill="${color}"/>${[0, 1, 2, 3].map((i) => `<circle cx="${i % 2 ? 900 : 300}" cy="${i < 2 ? 270 : 630}" r="18" fill="#111"/>`).join("")}<rect x="480" y="560" width="240" height="60" rx="6" fill="#ffffff55"/>`;
-    else body = `${screenOn}<rect x="270" y="150" width="660" height="440" rx="20" fill="${color}"/><rect x="292" y="172" width="616" height="396" rx="8" fill="url(#g)"/><path d="M180 600h840l-60 90H240z" fill="${color}"/>`;
+    scene = `${shadow(600, 190)}<g transform="translate(600 450)">${phoneFront(look, color, "a", view === "screen_on")}</g>`;
   }
-  const tag = `<text x="40" y="70" font-family="Arial" font-size="34" fill="#00000066">${label}</text>`;
-  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${bg}${body}${tag}</svg>`);
+  const tag = `<text x="${W - 36}" y="${H - 30}" text-anchor="end" font-family="Arial" font-size="22" letter-spacing="3" fill="#00000030">SAMPLE</text>`;
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">${defs}<rect width="${W}" height="${H}" fill="url(#bgr)"/>${scene}${tag}</svg>`);
 }
 
 /** Renders a device illustration and adds fine grain so it reads like a real (sharp) photo. */
-async function devicePhoto(category: Category, view: string, color: string, label: string) {
-  const base = await sharp(deviceSvg(category, view, color, label)).png().toBuffer();
-  const grain = await sharp({ create: { width: 1200, height: 900, channels: 4, background: { r: 128, g: 128, b: 128, alpha: 0.18 }, noise: { type: "gaussian", mean: 128, sigma: 40 } } }).png().toBuffer();
+async function devicePhoto(look: Look, view: string, color: string) {
+  const base = await sharp(deviceSvg(look, view, color)).png().toBuffer();
+  const grain = await sharp({ create: { width: 1200, height: 900, channels: 4, background: { r: 128, g: 128, b: 128, alpha: 0.07 }, noise: { type: "gaussian", mean: 128, sigma: 28 } } }).png().toBuffer();
   return sharp(base).composite([{ input: grain, blend: "overlay" }]).jpeg({ quality: 88 }).toBuffer();
 }
 
@@ -111,20 +335,50 @@ async function saveSample(file: string, data: Buffer) {
   await writeFile(file, data).catch(() => console.warn(`could not write ${file} (skipped)`));
 }
 
-async function main() {
-  // Sandbox events are applied in-process while seeding (the API may not be running).
-  setSandboxDeliverer(async (raw) => {
-    await applyPaymentEvent(JSON.parse(raw));
-    return true;
-  });
+// ---------------------------------------------------------------------------
+// Seeding
+// ---------------------------------------------------------------------------
+const specsOf = (l: L): Record<string, string> => ({ brand: l.brand, model: l.model, storage: l.storage, ...l.extra });
 
-  const done = await tx(SYSTEM, (db) => one(db, "SELECT value FROM settings WHERE key = 'seeded'"));
-  if (done) {
-    console.log("Already seeded. To start over: docker compose down -v && docker compose up -d db && npm run migrate && npm run seed");
+/** Creates the product row if needed and records its new price. */
+async function upsertProduct(brand: string, model: string, gb: number | null) {
+  const slug = productSlug("phone", brand, model, gb);
+  const np = newPrice(brand, model, gb);
+  return tx(SYSTEM, async (db) => {
+    await db.query("INSERT INTO products (category, brand, model, storage_gb, slug) VALUES ('phone', $1, $2, $3, $4) ON CONFLICT (slug) DO NOTHING", [brand, model, gb, slug]);
+    if (np) await db.query("UPDATE products SET new_price_cents = $2 WHERE slug = $1", [slug, np * 100]);
+    return (await one(db, "SELECT id FROM products WHERE slug = $1", [slug])).id as string;
+  });
+}
+
+async function renderPhotos(l: L, listingId: string, ownerId: string, existing: { id: string; view: string; storage_key: string }[]) {
+  const look = lookFor(l.brand, l.model);
+  if (existing.length) {
+    for (const m of existing) {
+      const img = await processPhoto(await devicePhoto(look, m.view, l.color));
+      await storage.put(`${m.storage_key}/full.webp`, img.full);
+      await storage.put(`${m.storage_key}/thumb.webp`, img.thumb);
+    }
     return;
   }
+  const views = [...PHOTO_VIEWS.phone.map((v) => v.view), ...(l.defects ? ["damage"] : [])];
+  for (const [pos, view] of views.entries()) {
+    const img = await processPhoto(await devicePhoto(look, view, l.color));
+    const mediaId = crypto.randomUUID();
+    await storage.put(`photos/${mediaId}/full.webp`, img.full);
+    await storage.put(`photos/${mediaId}/thumb.webp`, img.thumb);
+    await tx(SYSTEM, (db) =>
+      db.query(
+        `INSERT INTO media (id, owner_id, listing_id, kind, view, storage_key, is_public, width, height, bytes, sha256, blur_score, is_blurry, position)
+         VALUES ($1, $2, $3, 'photo', $4, $5, true, $6, $7, $8, $9, $10, false, $11)`,
+        [mediaId, ownerId, listingId, view, `photos/${mediaId}`, img.width, img.height, img.full.length, sha256(img.full), img.blurScore, pos],
+      ),
+    );
+  }
+}
 
-  const ids: Record<string, string> = {};
+async function seedUsers() {
+  const ids = {} as Record<UserKey, string>;
   await tx(SYSTEM, async (db) => {
     for (const u of USERS) {
       const e164 = normalizePhone(u.phone);
@@ -132,90 +386,154 @@ async function main() {
         db,
         `INSERT INTO users (phone_hash, phone_enc, phone_last4, display_name, city, staff_role, seller_status, locale)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         ON CONFLICT (phone_hash) DO UPDATE SET display_name = EXCLUDED.display_name RETURNING id`,
+         ON CONFLICT (phone_hash) DO UPDATE SET display_name = EXCLUDED.display_name, city = EXCLUDED.city, seller_status = EXCLUDED.seller_status
+         RETURNING id`,
         [lookupHash(e164), encrypt(e164), e164.slice(-4), u.name, u.city, u.staff, u.seller, u.locale],
       );
       ids[u.key] = row.id;
     }
   });
+  return ids;
+}
 
-  const listingIds: string[] = [];
+async function seedListings(ids: Record<UserKey, string>) {
+  // Phones only for now: seeded laptops are paused (kept, not deleted).
+  await tx(SYSTEM, (db) => db.query("UPDATE listings SET status = 'paused' WHERE category = 'laptop' AND status = 'active'"));
+  const listingByModel = new Map<string, string>();
   for (const [n, l] of LISTINGS.entries()) {
+    const raw = specsOf(l);
     const specs: Specs = Object.fromEntries(
-      Object.entries(l.specs).map(([k, v]) => [k, { value: v, source: l.ai && k !== "battery_health" ? "ai" : "seller", confidence: "high", confirmed: true }]),
+      Object.entries(raw).map(([k, v]) => [k, { value: v, source: l.ai && k !== "battery_health" ? "ai" : "seller", confidence: "high", confirmed: true }]),
     ) as Specs;
-    const sgb = storageGb(l.specs.storage);
-    const slug = productSlug(l.category, l.specs.brand, l.specs.model, sgb);
+    const title = buildTitle("phone", specs);
+    const gb = storageGb(l.storage);
+    const productId = await upsertProduct(l.brand, l.model, gb);
     const seller = USERS.find((u) => u.key === l.seller)!;
-    const id = await tx(SYSTEM, async (db) => {
-      await db.query("INSERT INTO products (category, brand, model, storage_gb, slug) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (slug) DO NOTHING", [l.category, l.specs.brand, l.specs.model, sgb, slug]);
-      const product = await one(db, "SELECT id FROM products WHERE slug = $1", [slug]);
-      const row = await one(
-        db,
-        `INSERT INTO listings (seller_id, product_id, category, brand, model, title, specs, condition, defects, accessories, description, price_cents, currency,
-           quantity_total, quantity_available, city, pickup_available, delivery_available, delivery_fee_cents, delivery_days, status, listing_mode, published_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14,$15,true,$16,$17,3,'active',$18, now() - make_interval(hours => $19)) RETURNING id`,
-        [ids[l.seller], product.id, l.category, l.specs.brand, l.specs.model, buildTitle(l.category, specs), specs, l.condition, l.defects ?? "", l.accessories, l.description,
-         l.price, config.CURRENCY, l.qty, seller.city, l.delivery, l.fee, l.ai ? "ai" : "manual", n * 7],
-      );
-      return row.id as string;
-    });
-    const views = [...PHOTO_VIEWS[l.category].map((v) => v.view), ...(l.defects ? ["damage"] : [])];
-    for (const [pos, view] of views.entries()) {
-      const img = await processPhoto(await devicePhoto(l.category, view === "damage" ? "back" : view, l.color, `Sample photo · ${view}`));
-      const mediaId = crypto.randomUUID();
-      await storage.put(`photos/${mediaId}/full.webp`, img.full);
-      await storage.put(`photos/${mediaId}/thumb.webp`, img.thumb);
-      await tx(SYSTEM, (db) =>
-        db.query(
-          `INSERT INTO media (id, owner_id, listing_id, kind, view, storage_key, is_public, width, height, bytes, sha256, blur_score, is_blurry, position)
-           VALUES ($1, $2, $3, 'photo', $4, $5, true, $6, $7, $8, $9, $10, false, $11)`,
-          [mediaId, ids[l.seller], id, view, `photos/${mediaId}`, img.width, img.height, img.full.length, sha256(img.full), img.blurScore, pos],
-        ),
-      );
+    const found = await tx(SYSTEM, (db) => one(db, "SELECT id FROM listings WHERE seller_id = $1 AND title = $2", [ids[l.seller], title]));
+    let id: string;
+    if (found) {
+      id = found.id;
+      const media = await tx(SYSTEM, (db) => db.query("SELECT id, view, storage_key FROM media WHERE listing_id = $1 AND kind = 'photo'", [id]));
+      await renderPhotos(l, id, ids[l.seller], media.rows);
+      console.log(`kept:    ${title}`);
+    } else {
+      const qty = l.soldOut ? 0 : l.qty;
+      id = await tx(SYSTEM, async (db) => {
+        const row = await one(
+          db,
+          `INSERT INTO listings (seller_id, product_id, category, brand, model, title, specs, condition, defects, accessories, description, price_cents, currency,
+             quantity_total, quantity_available, city, pickup_available, delivery_available, delivery_fee_cents, delivery_days, status, listing_mode, published_at)
+           VALUES ($1,$2,'phone',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,true,$16,$17,$18,$19,$20, now() - make_interval(hours => $21)) RETURNING id`,
+          [ids[l.seller], productId, l.brand, l.model, title, specs, l.condition, l.defects ?? "", l.accessories, l.description ?? "",
+           l.price * 100, config.CURRENCY, Math.max(l.qty, 1), qty, seller.city, l.delivery, l.fee * 100, l.days ?? (l.seller === "techhub" ? 2 : 3),
+           l.soldOut ? "sold_out" : "active", l.ai ? "ai" : "manual", n * 5 + (n % 3)],
+        );
+        return row.id as string;
+      });
+      await renderPhotos(l, id, ids[l.seller], []);
+      console.log(`listing: ${title}`);
     }
-    listingIds.push(id);
-    console.log(`listing: ${buildTitle(l.category, specs)}`);
+    listingByModel.set(`${l.seller}:${l.model}`, id);
+  }
+  return listingByModel;
+}
+
+async function seedOffers(ids: Record<UserKey, string>) {
+  const provider = new SandboxPaymentProvider();
+  for (const o of OFFERS) {
+    const productId = await upsertProduct(o.brand, o.model, o.gb);
+    const exists = await tx(SYSTEM, (db) =>
+      one(db, "SELECT 1 FROM offers WHERE buyer_id = $1 AND product_id = $2 AND status IN ('active', 'pending_authorization')", [ids[o.buyer], productId]),
+    );
+    if (exists) continue;
+    const amount = o.price * 100 * o.qty + (o.mode === "pickup" ? 0 : o.fee * 100);
+    const created = await tx(SYSTEM, async (db) => {
+      const pay = await one(db, "INSERT INTO payments (provider, payer_id, purpose, capture_method, amount_cents, currency) VALUES ('sandbox', $1, 'offer', 'manual', $2, $3) RETURNING id", [ids[o.buyer], amount, config.CURRENCY]);
+      await db.query(
+        `INSERT INTO offers (buyer_id, product_id, min_condition, quantity, unit_price_cents, currency, delivery_mode, city, max_delivery_fee_cents, payment_id, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + make_interval(hours => $11))`,
+        [ids[o.buyer], productId, o.cond, o.qty, o.price * 100, config.CURRENCY, o.mode, o.city, o.mode === "pickup" ? 0 : o.fee * 100, pay.id, o.hours],
+      );
+      return pay.id as string;
+    });
+    const session = await provider.createCheckout({ paymentId: created, amountCents: amount, currency: config.CURRENCY, captureMethod: "manual", description: `Offer for ${o.brand} ${o.model}`, returnUrl: "/offers", expiresAt: new Date(Date.now() + 3_600_000) });
+    await tx(SYSTEM, (db) => db.query("UPDATE payments SET provider_ref = $2, checkout_url = $3 WHERE id = $1", [created, session.ref, session.checkoutUrl]));
+    await sandboxPageAction(session.ref, "approve");
+    console.log(`offer:   ${o.qty} × ${o.brand} ${o.model} ${o.gb} GB at ${o.price} SAR`);
+  }
+}
+
+/** Completed orders (outside the payment flow, as history) with the buyer's review. */
+async function seedReviews(ids: Record<UserKey, string>, listingByModel: Map<string, string>) {
+  for (const [i, [seller, buyer, model, rating, body]] of REVIEWS.entries()) {
+    const listingId = listingByModel.get(`${seller}:${model}`);
+    if (!listingId) continue;
+    const done = await tx(SYSTEM, (db) => one(db, "SELECT 1 FROM reviews WHERE buyer_id = $1 AND listing_id = $2", [ids[buyer], listingId]));
+    if (done) continue;
+    const itemId = await tx(SYSTEM, async (db) => {
+      const l = await one(db, "SELECT title, price_cents FROM listings WHERE id = $1", [listingId]);
+      const fee = Math.round(l.price_cents * 0.05);
+      const order = await one(
+        db,
+        `INSERT INTO orders (buyer_id, seller_id, status, fulfillment, subtotal_cents, platform_fee_cents, seller_net_cents, currency, created_at, paid_at, completed_at)
+         VALUES ($1, $2, 'completed', 'delivery', $3, $4, $5, $6, now() - make_interval(days => $7), now() - make_interval(days => $7), now() - make_interval(days => $8)) RETURNING id`,
+        [ids[buyer], ids[seller], l.price_cents, fee, l.price_cents - fee, config.CURRENCY, 30 + i * 4, 26 + i * 4],
+      );
+      const item = await one(db, "INSERT INTO order_items (order_id, listing_id, title, quantity, unit_price_cents) VALUES ($1, $2, $3, 1, $4) RETURNING id", [order.id, listingId, l.title, l.price_cents]);
+      return item.id as string;
+    });
+    await tx({ kind: "user", userId: ids[buyer] }, (db) =>
+      db.query("INSERT INTO reviews (order_item_id, buyer_id, seller_id, listing_id, rating, body) VALUES ($1, $2, $3, $4, $5, $6)", [itemId, ids[buyer], ids[seller], listingId, rating, body]),
+    );
+  }
+  console.log(`reviews: ${REVIEWS.length}`);
+}
+
+async function main() {
+  // Sandbox events are applied in-process while seeding (the API may not be running).
+  setSandboxDeliverer(async (raw) => {
+    await applyPaymentEvent(JSON.parse(raw));
+    return true;
+  });
+
+  const state = await tx(SYSTEM, (db) => one(db, "SELECT (SELECT value FROM settings WHERE key = 'seeded') AS seeded, (SELECT value FROM settings WHERE key = 'seed_version') AS version"));
+  const version = state?.version != null ? Number(state.version) : state?.seeded ? 1 : 0;
+  if (version >= SEED_VERSION && !process.argv.includes("--refresh-photos")) {
+    console.log(`Already seeded (v${version}). To start over: docker compose down -v && docker compose up -d db && npm run migrate && npm run seed`);
+    return;
   }
 
-  // An authorized buyer offer (bid) on the iPhone 13 128 GB, so "Sell now" can be demonstrated.
-  const product = await tx(SYSTEM, (db) => one(db, "SELECT product_id FROM listings WHERE id = $1", [listingIds[0]]));
-  const provider = new SandboxPaymentProvider();
-  const offer = await tx(SYSTEM, async (db) => {
-    const pay = await one(db, "INSERT INTO payments (provider, payer_id, purpose, capture_method, amount_cents, currency) VALUES ('sandbox', $1, 'offer', 'manual', $2, $3) RETURNING id", [ids.omar, 2 * 150000 + 2500, config.CURRENCY]);
-    const o = await one(
-      db,
-      `INSERT INTO offers (buyer_id, product_id, min_condition, quantity, unit_price_cents, currency, delivery_mode, city, max_delivery_fee_cents, payment_id, expires_at)
-       VALUES ($1, $2, 'good', 2, 150000, $3, 'either', 'الرياض', 2500, $4, now() + interval '3 days') RETURNING id`,
-      [ids.omar, product.product_id, config.CURRENCY, pay.id],
+  const ids = await seedUsers();
+  const listingByModel = await seedListings(ids);
+  if (version < SEED_VERSION) {
+    await seedOffers(ids);
+    await seedReviews(ids, listingByModel);
+  }
+
+  if (version === 0) {
+    // Sample About screenshots for trying the AI-assisted listing flow.
+    const dir = path.resolve(process.env.SEED_OUT_DIR ?? "../seed");
+    await mkdir(dir, { recursive: true }).catch(() => {});
+    await saveSample(
+      path.join(dir, "sample-about-iphone.png"),
+      await aboutScreenshot([["Name", "Omar's iPhone"], ["iOS Version", "17.5.1"], ["Model Name", "iPhone 12"], ["Model Number", "MGJ93LL/A"], ["Serial Number", "F17DK3LNP0Q2"], ["Capacity", "64 GB"], ["IMEI", "35 407115 018921 4"]], false, "About"),
     );
-    return { offerId: o.id, paymentId: pay.id };
+    await saveSample(
+      path.join(dir, "sample-about-iphone-ar.png"),
+      await aboutScreenshot([["الاسم", "هاتف عمر"], ["اسم الطراز", "iPhone 12"], ["السعة", "64 GB"], ["الرقم التسلسلي", "F17DK3LNP0Q2"], ["IMEI", "35 407115 018921 4"]], true, "حول"),
+    );
+    console.log(`\nSample About screenshots: ${dir}`);
+  }
+
+  // Seeded phones join the store catalog as visible tabs, ordered by how many listings each has.
+  await syncCatalog();
+
+  await tx(SYSTEM, async (db) => {
+    await db.query("INSERT INTO settings (key, value) VALUES ('seeded', $1) ON CONFLICT (key) DO NOTHING", [{ at: new Date().toISOString() }]);
+    await db.query("INSERT INTO settings (key, value) VALUES ('seed_version', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()", [JSON.stringify(SEED_VERSION)]);
   });
-  const session = await provider.createCheckout({ paymentId: offer.paymentId, amountCents: 2 * 150000 + 2500, currency: config.CURRENCY, captureMethod: "manual", description: "Offer for Apple iPhone 13", returnUrl: "/offers", expiresAt: new Date(Date.now() + 3_600_000) });
-  await tx(SYSTEM, (db) => db.query("UPDATE payments SET provider_ref = $2, checkout_url = $3 WHERE id = $1", [offer.paymentId, session.ref, session.checkoutUrl]));
-  await sandboxPageAction(session.ref, "approve");
-  console.log("offer: عمر offers 1,500 SAR each for 2 × iPhone 13 128 GB (authorized)");
-
-  // Sample About screenshots for trying the AI-assisted listing flow.
-  const dir = path.resolve(process.env.SEED_OUT_DIR ?? "../seed");
-  await mkdir(dir, { recursive: true }).catch(() => {});
-  await saveSample(
-    path.join(dir, "sample-about-iphone.png"),
-    await aboutScreenshot([["Name", "Omar's iPhone"], ["iOS Version", "17.5.1"], ["Model Name", "iPhone 12"], ["Model Number", "MGJ93LL/A"], ["Serial Number", "F17DK3LNP0Q2"], ["Capacity", "64 GB"], ["IMEI", "35 407115 018921 4"]], false, "About"),
-  );
-  await saveSample(
-    path.join(dir, "sample-about-iphone-ar.png"),
-    await aboutScreenshot([["الاسم", "هاتف عمر"], ["اسم الطراز", "iPhone 12"], ["السعة", "64 GB"], ["الرقم التسلسلي", "F17DK3LNP0Q2"], ["IMEI", "35 407115 018921 4"]], true, "حول"),
-  );
-  await saveSample(
-    path.join(dir, "sample-about-windows.png"),
-    await aboutScreenshot([["Device name", "DESKTOP-K7Q2M9"], ["Processor", "Intel(R) Core(TM) i7-1165G7"], ["Installed RAM", "16.0 GB"], ["Device ID", "4F1C2A9E-77B1-4C1E"], ["Product ID", "00330-80000-00000-AA123"], ["System type", "64-bit operating system"]], false, "Device specifications"),
-  );
-
-  await tx(SYSTEM, (db) => db.query("INSERT INTO settings (key, value) VALUES ('seeded', $1)", [{ at: new Date().toISOString() }]));
   console.log("\nDemo accounts (development OTP codes are shown on the sign-in screen):");
   for (const u of USERS) console.log(`  ${u.name.padEnd(18)} ${u.phone}${u.staff ? "  (admin: set up the authenticator in Account)" : ""}`);
-  console.log(`\nSample About screenshots: ${dir}`);
 }
 
 main()

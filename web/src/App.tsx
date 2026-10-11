@@ -1,12 +1,13 @@
-import { lazy, Suspense, useCallback } from "react";
-import { Link, NavLink, Route, Routes, useLocation } from "react-router";
+import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api } from "./lib/api";
 import { CartProvider, useCart } from "./lib/cart";
+import { FavoritesProvider } from "./lib/favorites";
 import { I18nProvider, useI18n, type Locale } from "./lib/i18n";
 import { SessionProvider, useSession } from "./lib/session";
-import { IconBox, IconCart, IconChat, IconGlobe, IconSearch, IconTag, IconUser } from "./ui/icons";
+import { IconBox, IconCart, IconChat, IconGlobe, IconHome, IconSearch, IconTag, IconUser } from "./ui/icons";
 import { Loading, ToastProvider } from "./ui/kit";
-import { Browse } from "./pages/Browse";
+import { Browse, Home } from "./pages/Browse";
 import { ListingPage } from "./pages/Listing";
 import { SignIn } from "./pages/SignIn";
 import { SellHub, SellNew } from "./pages/SellHub";
@@ -17,6 +18,8 @@ import { CartPage, CheckoutReturn } from "./pages/Cart";
 import { OrderDetail, Orders } from "./pages/Orders";
 import { Inbox, Thread } from "./pages/Inbox";
 import { Account, Favorites, Notifications } from "./pages/Account";
+import { Welcome } from "./pages/Welcome";
+import { SellerPage } from "./pages/Seller";
 
 const Admin = lazy(() => import("./pages/admin/Admin"));
 
@@ -40,11 +43,38 @@ function LocaleBridge() {
   return (
     <I18nProvider onChange={onChange}>
       <CartProvider>
-        <ToastProvider>
-          <Shell />
-        </ToastProvider>
+        <FavoritesProvider>
+          <ToastProvider>
+            <Shell />
+          </ToastProvider>
+        </FavoritesProvider>
       </CartProvider>
     </I18nProvider>
+  );
+}
+
+/** Search is in the header on every page; on the browse page it keeps the brand, storage and sort already chosen. */
+function HeaderSearch() {
+  const { t } = useI18n();
+  const nav = useNavigate();
+  const loc = useLocation();
+  const [params] = useSearchParams();
+  const onBrowse = loc.pathname === "/";
+  const [q, setQ] = useState("");
+  useEffect(() => setQ(onBrowse ? (params.get("q") ?? "") : ""), [params, onBrowse]);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const next = new URLSearchParams();
+    if (onBrowse) for (const k of ["brand", "storage", "sort"]) if (params.get(k)) next.set(k, params.get(k)!);
+    if (q.trim()) next.set("q", q.trim());
+    nav(`/?${next}`);
+  };
+  return (
+    <form role="search" className="header-search" onSubmit={submit}>
+      <label htmlFor="site-q" className="sr-only">{t("browse.searchLabel")}</label>
+      <input id="site-q" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("browse.searchPlaceholder")} enterKeyHint="search" autoComplete="off" dir={q ? "auto" : undefined} />
+      <button className="go" type="submit" aria-label={t("browse.search")}><IconSearch size={20} /></button>
+    </form>
   );
 }
 
@@ -54,8 +84,24 @@ function Shell() {
   const { count } = useCart();
   const loc = useLocation();
   const inAdmin = loc.pathname.startsWith("/admin");
+  const [scrolled, setScrolled] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    let last = window.scrollY;
+    // The phone header slides away while reading down and comes back on any scroll up.
+    const onScroll = () => {
+      const y = window.scrollY;
+      setScrolled(y > 8);
+      if (y < 120 || y < last - 4) setHidden(false);
+      else if (y > last + 4) setHidden(true);
+      last = y;
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
   const tabs = [
-    { to: "/", label: t("nav.browse"), icon: <IconSearch />, end: true },
+    { to: "/", label: t("nav.browse"), icon: <IconHome />, end: true },
     { to: "/sell", label: t("nav.sell"), icon: <IconTag /> },
     { to: "/inbox", label: t("nav.inbox"), icon: <IconChat /> },
     { to: "/orders", label: t("nav.orders"), icon: <IconBox /> },
@@ -63,37 +109,48 @@ function Shell() {
   ];
   return (
     <div className="app">
-      <a href="#main" className="sr-only">Skip to content</a>
-      <header className="topbar">
-        <Link to="/" className="brand" aria-label="Walashy">
-          <span className="brand-mark" aria-hidden>
-            <svg width="18" height="18" viewBox="0 0 64 64"><path d="M14 20l8 26 10-18 10 18 8-26" fill="none" stroke="#fff" strokeWidth="7" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          </span>
-          Walashy
-        </Link>
-        <nav className="desktop-nav" aria-label="Main">
-          {tabs.map((tab) => (
-            <NavLink key={tab.to} to={tab.to} end={tab.end}>
-              {tab.label}
-              {!!tab.badge && <span className="badge-dot">{tab.badge}</span>}
+      <a href="#main" className="skip-link">{t("a11y.skip")}</a>
+      {!inAdmin && (
+      <header className={`topbar${scrolled ? " scrolled" : ""}${hidden ? " hidden" : ""}`} onFocusCapture={() => setHidden(false)}>
+        <div className="topbar-inner">
+          <Link to="/" className="wordmark" aria-label="Walashy">Walashy</Link>
+          <HeaderSearch />
+          <div className="top-actions">
+            <nav className="desktop-nav" aria-label={t("nav.browse")}>
+              {tabs.slice(1, 4).map((tab) => (
+                <NavLink key={tab.to} to={tab.to} end={tab.end}>
+                  {tab.label}
+                  {!!tab.badge && <span className="badge-dot">{tab.badge}</span>}
+                </NavLink>
+              ))}
+            </nav>
+            {/* The language switch is an icon; its name says which language it switches to. */}
+            <button className="icon-btn" onClick={() => setLocale(locale === "ar" ? "en" : "ar")} lang={locale === "ar" ? "en" : "ar"} aria-label={`${t("lang.label")}: ${t("lang.switch")}`} title={t("lang.switch")}>
+              <IconGlobe />
+            </button>
+            <Link to="/cart" className="icon-btn" aria-label={`${t("nav.cart")} (${count})`}>
+              <IconCart />
+              {count > 0 && <span className="badge-dot" style={{ top: 2, insetInlineStart: "auto", insetInlineEnd: 0 }}>{count}</span>}
+            </Link>
+            {/* The account sits apart from the page links, as its own outlined button. */}
+            <NavLink to="/account" className="account-btn">
+              <IconUser size={18} />
+              <span>{t("nav.account")}</span>
+              {!!me?.unreadNotifications && <span className="badge-dot">{me.unreadNotifications}</span>}
             </NavLink>
-          ))}
-        </nav>
-        <span className="grow" />
-        <button className="btn sm ghost" onClick={() => setLocale(locale === "ar" ? "en" : "ar")} lang={locale === "ar" ? "en" : "ar"} aria-label={t("lang.label")}>
-          <IconGlobe size={18} /> {t("lang.switch")}
-        </button>
-        <Link to="/cart" className="icon-btn" aria-label={`${t("nav.cart")} (${count})`}>
-          <IconCart />
-          {count > 0 && <span className="badge-dot" style={{ top: 2, insetInlineStart: "auto", insetInlineEnd: 0 }}>{count}</span>}
-        </Link>
+          </div>
+        </div>
       </header>
+      )}
 
-      <main id="main" className="page" style={inAdmin ? { maxWidth: 1280 } : undefined}>
+      <main id="main" tabIndex={-1} className={inAdmin ? "page admin-page-root" : "page"}>
         <Suspense fallback={<Loading />}>
+          <div key={loc.pathname} className="route-in">
           <Routes>
-            <Route path="/" element={<Browse />} />
+            <Route path="/" element={<Home />} />
+            <Route path="/welcome" element={<Welcome />} />
             <Route path="/l/:id" element={<ListingPage />} />
+            <Route path="/s/:id" element={<SellerPage />} />
             <Route path="/signin" element={<SignIn />} />
             <Route path="/sell" element={<SellHub />} />
             <Route path="/sell/new" element={<SellNew />} />
@@ -113,18 +170,21 @@ function Shell() {
             <Route path="/admin/*" element={<Admin />} />
             <Route path="*" element={<Browse />} />
           </Routes>
+          </div>
         </Suspense>
       </main>
 
+      {!inAdmin && (
       <nav className="tabbar" aria-label="Main">
         {tabs.map((tab) => (
           <NavLink key={tab.to} to={tab.to} end={tab.end}>
-            {tab.icon}
+            <span className="tab-icon">{tab.icon}</span>
             <span>{tab.label}</span>
             {!!tab.badge && <span className="badge-dot">{tab.badge}</span>}
           </NavLink>
         ))}
       </nav>
+      )}
     </div>
   );
 }

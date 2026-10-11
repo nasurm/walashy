@@ -14,7 +14,7 @@ describe("multi-item checkout", () => {
     const s2 = await login();
     const buyer = await login();
     const a = await createPublishedListing(s1, { quantity: 20, price: 30000, deliveryFee: 1000 });
-    const b = await createPublishedListing(s2, { category: "laptop", quantity: 5, price: 90000, deliveryFee: 0 });
+    const b = await createPublishedListing(s2, { quantity: 5, price: 90000, deliveryFee: 0 });
 
     const quote = await buyer.req("POST", "/api/checkout/quote", {
       items: [
@@ -170,11 +170,28 @@ describe("payment webhooks", () => {
       const app = await getApp();
       setSandboxDeliverer(async (raw, sig) => (await app.inject({ method: "POST", url: "/api/webhooks/payments/sandbox", headers: { "content-type": "application/json", "x-sandbox-signature": sig }, payload: raw })).statusCode === 200);
     }
-    expect((await buyer.req("GET", `/api/checkouts/${r.json.checkoutId}`)).json.status).toBe("pending_payment");
+    const status = async () => (await ownerQuery("SELECT status FROM checkouts WHERE id = $1", [r.json.checkoutId]))[0].status;
+    expect(await status()).toBe("pending_payment");
     await ownerQuery("UPDATE payments SET updated_at = now() - interval '5 minutes' WHERE id = (SELECT payment_id FROM checkouts WHERE id = $1)", [r.json.checkoutId]);
     await ownerQuery("UPDATE sandbox_events SET created_at = now() - interval '5 minutes' WHERE delivered_at IS NULL");
     const { handlers } = await import("../src/worker.js");
     await handlers["payments.reconcile"]({});
+    expect(await status()).toBe("paid");
+  });
+
+  it("settles a payment as soon as the buyer comes back, even before its webhook", async () => {
+    const s = await login();
+    const buyer = await login();
+    const l = await createPublishedListing(s, { quantity: 1 });
+    const r = await checkout(buyer, [{ listingId: l.id, quantity: 1, fulfillment: "pickup" }]);
+    const { setSandboxDeliverer } = await import("../src/adapters/payments/sandbox.js");
+    setSandboxDeliverer(async () => false);
+    try {
+      await sandboxSubmit(r.json.paymentUrl, "approve");
+    } finally {
+      const app = await getApp();
+      setSandboxDeliverer(async (raw, sig) => (await app.inject({ method: "POST", url: "/api/webhooks/payments/sandbox", headers: { "content-type": "application/json", "x-sandbox-signature": sig }, payload: raw })).statusCode === 200);
+    }
     expect((await buyer.req("GET", `/api/checkouts/${r.json.checkoutId}`)).json.status).toBe("paid");
   });
 });

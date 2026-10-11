@@ -1,9 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { ApiError } from "../lib/api";
-import { useI18n } from "../lib/i18n";
+import { RIYAL, useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
-import { IconAlert, IconBack, IconCheck, IconInfo, IconMinus, IconPlus, IconScan } from "./icons";
+import { useFavorites } from "../lib/favorites";
+import { useRequireAuth } from "../lib/session";
+import { IconAlert, IconBack, IconCheck, IconHeart, IconInfo, IconMinus, IconPlus, IconScan, IconX } from "./icons";
 
 // ---------------------------------------------------------------------------
 // Page chrome
@@ -21,7 +23,7 @@ export function PageHeader({ title, back, actions }: { title: string; back?: boo
           <IconBack />
         </button>
       )}
-      <h1 style={{ font: "650 26px/1.2 var(--font-display)", margin: 0, flex: 1, letterSpacing: "-0.015em" }}>{title}</h1>
+      <h1 style={{ fontSize: 28, flex: 1 }}>{title}</h1>
       {actions}
     </div>
   );
@@ -133,7 +135,7 @@ export function MoneyInput({ id, value, onChange, currency, describedBy, invalid
   }, [value]);
   return (
     <div className="input-group">
-      <span className="addon">{currency}</span>
+      <span className="addon">{currency === "SAR" ? RIYAL : currency}</span>
       <input
         id={id}
         className="input num"
@@ -223,10 +225,28 @@ export function AsyncButton({ onClick, children, className = "btn primary", disa
 // ---------------------------------------------------------------------------
 // Domain bits
 // ---------------------------------------------------------------------------
+/** Trade grade stamp (NEW, A–D / جديد، أ–د) with the plain-language condition for screen readers. */
+export function Grade({ c, size }: { c: string | null; size?: "lg" }) {
+  const { t } = useI18n();
+  if (!c) return null;
+  const label = t(`cond.${c}` as MessageKey);
+  return (
+    <span className={`grade g-${c} ${size ?? ""}`} title={label} aria-label={`${t("grade.label", { g: t(`grade.${c}` as MessageKey) })}: ${label}`}>
+      {t(`grade.${c}` as MessageKey)}
+    </span>
+  );
+}
+
+/** Grade plus its meaning, used where condition is explained (listing page, condition step). */
 export function CondTag({ c }: { c: string | null }) {
   const { t } = useI18n();
   if (!c) return null;
-  return <span className={`tag ${c === "new" || c === "like_new" ? "good" : c === "for_parts" ? "bad" : ""}`}>{t(`cond.${c}` as MessageKey)}</span>;
+  return (
+    <span className="grade-row">
+      <Grade c={c} />
+      <span className="small" style={{ fontWeight: 600 }}>{t(`cond.${c}` as MessageKey)}</span>
+    </span>
+  );
 }
 
 export type PublicSpec = { key: string; label: string; value: string; fromAboutScreen?: boolean };
@@ -239,7 +259,7 @@ export function SpecList({ specs, aiAssisted }: { specs: PublicSpec[]; aiAssiste
       <div className="head">
         <span>{t("spec.aboutThisDevice")}</span>
         {aiAssisted && (
-          <span className="row" style={{ gap: 4, color: "var(--action)" }} title={t("listing.aiAssisted")}>
+          <span className="row" style={{ gap: 4, color: "var(--green)" }} title={t("listing.aiAssisted")}>
             <IconScan size={16} /> {t("spec.fromAboutShort")}
           </span>
         )}
@@ -262,7 +282,11 @@ export function SpecList({ specs, aiAssisted }: { specs: PublicSpec[]; aiAssiste
 export type ListingSummary = {
   id: string;
   title: string;
+  brand?: string;
+  storageGb?: number | null;
   priceCents: number;
+  newPriceCents?: number | null;
+  savingsPct?: number | null;
   currency: string;
   condition: string;
   coverUrl: string | null;
@@ -272,36 +296,85 @@ export type ListingSummary = {
   quote?: { quantity: number; totalCents: number; deliveryFeeCents: number; fulfillment: string };
 };
 
-export function ListingCard({ l }: { l: ListingSummary }) {
+/** Saves or unsaves a listing. Sits on the photo, outside the card's link, so it is its own control. */
+export function HeartButton({ id, title }: { id: string; title: string }) {
+  const { t } = useI18n();
+  const fav = useFavorites();
+  const requireAuth = useRequireAuth();
+  const toast = useToast();
+  const saved = fav.has(id);
+  return (
+    <button
+      type="button"
+      className="heart"
+      aria-pressed={saved}
+      aria-label={`${saved ? t("listing.saved") : t("listing.save")}: ${title}`}
+      onClick={() => requireAuth(() => { fav.toggle(id).catch(() => toast(t("state.error"))); })}
+    >
+      <IconHeart size={18} filled={saved} />
+    </button>
+  );
+}
+
+/** A phone in a grid or row: the photo on a grey tile, then name, condition, price and savings. */
+export function ListingCard({ l, index = 0, compact }: { l: ListingSummary; index?: number; compact?: boolean }) {
   const { t, money } = useI18n();
   const multi = l.quote && l.quote.quantity > 1;
   return (
-    <Link to={`/l/${l.id}`} className="lcard">
-      {l.coverUrl ? <img className="thumb" src={l.coverUrl} alt="" loading="lazy" /> : <div className="thumb" />}
-      <div className="body">
+    <div className={`lcard${compact ? " compact" : ""}`} style={{ animationDelay: `${Math.min(index, 11) * 30}ms` }}>
+      <Link to={`/l/${l.id}`} className="lcard-link">
+        <div className="media">
+          {l.coverUrl ? <img className="thumb" src={l.coverUrl} alt="" loading="lazy" /> : <div className="thumb" />}
+        </div>
+        <h3 className="title"><bdi>{l.title}</bdi></h3>
+        <div className="cond"><Grade c={l.condition} /> {t(`cond.${l.condition}` as MessageKey)}</div>
         <div className="price">{money(l.priceCents, l.currency)}</div>
         {multi && (
-          <div className="tiny muted num">
+          <div className="total num">
             {t("browse.totalFor", { total: money(l.quote!.totalCents, l.currency), n: l.quote!.quantity })}
             {l.quote!.deliveryFeeCents > 0 && ` · ${t("browse.inclDelivery")}`}
           </div>
         )}
-        <div className="title" dir="auto">{l.title}</div>
-        <div className="row wrap" style={{ gap: 6 }}>
-          <CondTag c={l.condition} />
-          {l.seller.verified && <span className="tag good">{t("browse.verified")}</span>}
+        {l.savingsPct ? <div className="save">{t("card.saveVsNew", { p: l.savingsPct })}</div> : null}
+      </Link>
+      <HeartButton id={l.id} title={l.title} />
+    </div>
+  );
+}
+
+/** "What do the grades mean?": a short sheet explaining A to D, opened wherever grades appear. */
+export function GradeGuide() {
+  const { t } = useI18n();
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  return (
+    <>
+      <button type="button" className="link" onClick={() => ref.current?.showModal()} aria-haspopup="dialog">{t("grades.what")}</button>
+      <dialog ref={ref} className="sheet" aria-labelledby={titleId}>
+        <div className="sheet-head">
+          <button className="icon-btn" onClick={() => ref.current?.close()} aria-label={t("common.close")}><IconX /></button>
+          <h2 id={titleId}>{t("grades.title")}</h2>
         </div>
-        <div className="tiny muted" dir="auto">
-          {l.city}
-          {l.seller.rating ? ` · ${l.seller.rating} ★` : ""}
+        <div className="sheet-body">
+          <p className="muted" style={{ marginBottom: "var(--s5)" }}>{t("grades.intro")}</p>
+          <ul className="grade-list">
+            {(["new", "like_new", "good", "fair", "for_parts"] as const).map((c) => (
+              <li key={c}>
+                <Grade c={c} size="lg" />
+                <strong>{t(`cond.${c}`)}</strong>
+                <p>{t(`cond.${c}.hint`)}</p>
+              </li>
+            ))}
+          </ul>
         </div>
-      </div>
-    </Link>
+      </dialog>
+    </>
   );
 }
 
 export function ConfirmDialog({ open, title, body, confirmLabel, onConfirm, onClose, tone = "primary" }: { open: boolean; title: string; body: ReactNode; confirmLabel: string; onConfirm: () => Promise<unknown>; onClose: () => void; tone?: "primary" | "offer" }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   const { t } = useI18n();
   useEffect(() => {
     const d = ref.current;
@@ -310,8 +383,8 @@ export function ConfirmDialog({ open, title, body, confirmLabel, onConfirm, onCl
     if (!open && d.open) d.close();
   }, [open]);
   return (
-    <dialog ref={ref} onClose={onClose} style={{ border: 0, borderRadius: "var(--r-lg)", padding: "var(--s5)", maxWidth: 420, width: "calc(100% - 32px)", background: "var(--surface)", color: "var(--ink)", boxShadow: "var(--shadow-2)" }}>
-      <h2 style={{ font: "650 20px/1.3 var(--font-display)", margin: "0 0 var(--s3)" }}>{title}</h2>
+    <dialog ref={ref} onClose={onClose} aria-labelledby={titleId} style={{ border: 0, borderRadius: "var(--r-xl)", padding: "var(--s5)", maxWidth: 440, width: "calc(100% - 32px)", background: "var(--bg)", color: "var(--ink)", boxShadow: "var(--shadow-sheet)" }}>
+      <h2 id={titleId} style={{ fontSize: 20, margin: "0 0 var(--s3)" }}>{title}</h2>
       <div style={{ marginBottom: "var(--s5)" }}>{body}</div>
       <div className="stack">
         <AsyncButton className={`btn ${tone} block`} onClick={async () => { await onConfirm(); onClose(); }}>

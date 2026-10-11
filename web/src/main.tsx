@@ -1,6 +1,5 @@
-import "@fontsource-variable/bricolage-grotesque";
-import "@fontsource-variable/figtree";
-import "@fontsource-variable/readex-pro";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/noto-sans-arabic";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";

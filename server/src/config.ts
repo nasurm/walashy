@@ -35,7 +35,8 @@ const schema = z.object({
   MEDIA_DIR: z.string().default("./data/media"),
   MAX_UPLOAD_MB: z.coerce.number().default(12),
 
-  OTP_PROVIDER: z.enum(["dev", "twilio"]).default("dev"),
+  // off = no phone codes (sign in with e-mail); dev = codes shown on screen, development only.
+  OTP_PROVIDER: z.enum(["dev", "twilio", "off"]).default("dev"),
   TWILIO_ACCOUNT_SID: z.string().optional(),
   TWILIO_AUTH_TOKEN: z.string().optional(),
   TWILIO_VERIFY_SERVICE_SID: z.string().optional(),
@@ -43,8 +44,26 @@ const schema = z.object({
   TWILIO_FROM_NUMBER: z.string().optional(),
   DEFAULT_COUNTRY_CODE: z.string().default("+966"),
 
-  PAYMENT_PROVIDER: z.enum(["sandbox"]).default("sandbox"),
+  // Sign-in codes by e-mail. log = written to the log and shown on screen (development only).
+  EMAIL_PROVIDER: z.enum(["log", "smtp"]).default("log"),
+  SMTP_HOST: z.string().default("smtp.gmail.com"),
+  // 465 = implicit TLS (SSL); 587 = STARTTLS. SMTP_SECURE defaults to true only for 465.
+  SMTP_PORT: z.coerce.number().int().default(465),
+  SMTP_SECURE: bool.optional(),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  EMAIL_FROM: z.string().optional(),
+
+  PAYMENT_PROVIDER: z.enum(["sandbox", "paylink"]).default("sandbox"),
   SANDBOX_WEBHOOK_SECRET: z.string().default(DEV_SECRET),
+  // Paylink (paylink.sa): API keys from my.paylink.sa → Settings. PAYLINK_WEBHOOK_SECRET is a long random
+  // value we choose; it goes into the webhook's Authorization header in the Paylink portal.
+  PAYLINK_API_ID: z.string().optional(),
+  PAYLINK_SECRET_KEY: z.string().optional(),
+  PAYLINK_ENV: z.enum(["live", "test"]).default("live"),
+  PAYLINK_WEBHOOK_SECRET: z.string().optional(),
+  // Offers without a card hold (Paylink): how long a buyer has to pay once the seller accepts.
+  OFFER_PAYMENT_HOURS: z.coerce.number().int().min(1).max(72).default(24),
   CURRENCY: z.string().length(3).default("SAR"),
   COUNTRY: z.string().length(2).default("SA"),
   PLATFORM_FEE_BPS: z.coerce.number().int().min(0).max(5000).default(500),
@@ -60,7 +79,13 @@ const schema = z.object({
   AI_DAILY_BUDGET_CENTS: z.coerce.number().int().default(500),
   AI_USER_DAILY_LIMIT: z.coerce.number().int().default(20),
 
+  // Saudi National Address lookup by short address (e.g. RRRD2929). spl = Saudi Post (SPL) API; off = manual entry only.
+  ADDRESS_LOOKUP: z.enum(["off", "spl"]).default("off"),
+  SPL_API_KEY: z.string().optional(),
+  SPL_API_URL: z.string().default("https://apina.address.gov.sa/NationalAddress/"),
+
   ADMIN_PHONE: z.string().optional(),
+  ADMIN_EMAIL: z.string().optional(),
   ERROR_WEBHOOK_URL: z.string().optional(),
   SERVE_WEB: bool.default(true),
   WEB_DIST: z.string().default("../web/dist"),
@@ -85,6 +110,29 @@ function load(): Config {
     }
     if (cfg.OTP_PROVIDER === "dev") {
       console.error("Refusing to start in production with OTP_PROVIDER=dev (codes would be exposed).");
+      process.exit(1);
+    }
+    if (cfg.EMAIL_PROVIDER === "log") {
+      console.error("Refusing to start in production with EMAIL_PROVIDER=log (codes would be exposed).");
+      process.exit(1);
+    }
+  }
+  if (cfg.ADDRESS_LOOKUP === "spl" && !cfg.SPL_API_KEY) {
+    console.error("ADDRESS_LOOKUP=spl needs SPL_API_KEY (free from the SPL developer portal).");
+    process.exit(1);
+  }
+  if (cfg.EMAIL_PROVIDER === "smtp" && (!cfg.SMTP_USER || !cfg.SMTP_PASS)) {
+    console.error("EMAIL_PROVIDER=smtp needs SMTP_USER and SMTP_PASS.");
+    process.exit(1);
+  }
+  if (cfg.PAYMENT_PROVIDER === "paylink") {
+    const missing = (["PAYLINK_API_ID", "PAYLINK_SECRET_KEY", "PAYLINK_WEBHOOK_SECRET"] as const).filter((k) => !cfg[k]);
+    if (missing.length) {
+      console.error(`PAYMENT_PROVIDER=paylink needs ${missing.join(", ")}.`);
+      process.exit(1);
+    }
+    if ((cfg.PAYLINK_WEBHOOK_SECRET ?? "").length < 24) {
+      console.error("PAYLINK_WEBHOOK_SECRET must be at least 24 characters (openssl rand -hex 24).");
       process.exit(1);
     }
   }

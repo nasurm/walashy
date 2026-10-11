@@ -13,7 +13,11 @@ import { loggerOptions } from "./lib/logger.js";
 import { SESSION_COOKIE, loadSession } from "./lib/sessions.js";
 import { localeOf } from "./http.js";
 import { adminRoutes, health } from "./modules/admin.js";
+import { adminInsightRoutes } from "./modules/admin-insights.js";
+import { adminCatalogRoutes } from "./modules/admin-catalog.js";
+import { bannerRoutes } from "./modules/banners.js";
 import { authRoutes } from "./modules/auth.js";
+import { profileRoutes } from "./modules/profile.js";
 import { catalogRoutes } from "./modules/catalog.js";
 import { listingRoutes } from "./modules/listings.js";
 import { marketRoutes } from "./modules/market.js";
@@ -21,6 +25,8 @@ import { socialRoutes } from "./modules/social.js";
 
 // Minimal in-process metrics, exposed in Prometheus text format at /metrics.
 const metrics = { requests: 0, errors5xx: 0, errors4xx: 0, rateLimited: 0, latencyMsSum: 0 };
+
+const publicHost = new URL(config.PUBLIC_URL).host;
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -65,6 +71,9 @@ export async function buildApp(): Promise<FastifyInstance> {
       "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'",
     );
     if (!isDev) reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+
+    // One address for the site: www.walashy.com sends people to walashy.com, keeping the path.
+    if (req.headers.host === `www.${publicHost}`) return reply.redirect(`${config.PUBLIC_URL.replace(/\/$/, "")}${req.url}`, 301);
 
     // CSRF defence: state-changing requests must come from our own origin. Session cookies are
     // also SameSite=Lax. Webhooks are authenticated by signature instead.
@@ -139,11 +148,15 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(authRoutes);
+  await app.register(profileRoutes);
   await app.register(catalogRoutes);
   await app.register(listingRoutes);
   await app.register(socialRoutes);
   await app.register(marketRoutes);
   await app.register(adminRoutes);
+  await app.register(adminInsightRoutes);
+  await app.register(adminCatalogRoutes);
+  await app.register(bannerRoutes);
 
   // Production: serve the built web app, with an SPA fallback for client-side routes.
   const webDist = path.resolve(config.WEB_DIST);

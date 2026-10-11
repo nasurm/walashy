@@ -98,10 +98,10 @@ export function ManageListing() {
 function OfferCard({ q, currency, highlight, onSell }: { q: Quote; currency: string; highlight?: boolean; onSell?: () => void }) {
   const { t, money, relative } = useI18n();
   return (
-    <div className="card stack" style={highlight ? { outline: "2px solid var(--offer)" } : undefined}>
+    <div className="card stack" style={highlight ? { outline: "2px solid var(--ink)" } : undefined}>
       <div className="row between">
         <div>
-          <div className="price num" style={{ color: "var(--offer)" }}>{money(q.unitPriceCents, currency)} <span className="small muted">{t("common.each")}</span></div>
+          <div className="price num" >{money(q.unitPriceCents, currency)} <span className="small muted">{t("common.each")}</span></div>
           <div className="small muted row" style={{ gap: 6 }}>
             {q.fulfillment === "delivery" ? <IconTruck size={16} /> : <IconStore size={16} />}
             {t("manage.offerLine", { q: q.quantity, p: money(q.unitPriceCents, currency), f: q.fulfillment === "delivery" ? t("browse.delivery") : t("browse.pickup") })}

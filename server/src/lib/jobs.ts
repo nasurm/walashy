@@ -6,6 +6,7 @@ export type JobType =
   | "offers.match"
   | "offers.expire"
   | "checkout.expire"
+  | "orders.expire_unpaid"
   | "payments.reconcile"
   | "payouts.process"
   | "maintenance.prune";

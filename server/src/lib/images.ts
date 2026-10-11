@@ -65,6 +65,18 @@ export async function processPhoto(buf: Buffer): Promise<ProcessedImage> {
 }
 
 /** About-screen images: keep enough resolution for OCR, strip metadata, normalise to PNG. */
+/** A home page banner: a wide version for large screens and a smaller one for phones, both WebP. */
+export async function processBanner(buf: Buffer): Promise<{ wide: Buffer; small: Buffer }> {
+  const base = await open(buf).rotate().toBuffer();
+  const meta = await sharp(base).metadata();
+  if ((meta.width ?? 0) < 800) throw badRequest("This picture is too narrow for a banner. Use one at least 800 pixels wide (1600×500 is ideal).");
+  const [wide, small] = await Promise.all([
+    sharp(base).resize({ width: 1920, height: 960, fit: "inside", withoutEnlargement: true }).webp({ quality: 82 }).toBuffer(),
+    sharp(base).resize({ width: 900, height: 900, fit: "inside", withoutEnlargement: true }).webp({ quality: 78 }).toBuffer(),
+  ]);
+  return { wide, small };
+}
+
 export async function normaliseForOcr(buf: Buffer): Promise<Buffer> {
   try {
     return await open(buf).rotate().resize({ width: 2400, height: 2400, fit: "inside", withoutEnlargement: true }).png().toBuffer();

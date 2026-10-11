@@ -10,3 +10,6 @@ coverage/
 .DS_Store
 .test-media/
 .tesseract-cache/
+
+# Generated launch-video renders (large; reproducible)
+brag-output*/

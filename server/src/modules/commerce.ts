@@ -2,9 +2,10 @@ import { payments, type ProviderEvent } from "../adapters/payments/index.js";
 import { config } from "../config.js";
 import { audit } from "../lib/audit.js";
 import { invalidateCatalog } from "../lib/cache.js";
+import { decrypt } from "../lib/crypto.js";
 import { SYSTEM, many, one, tx, type Db } from "../lib/db.js";
 import { AppError, conflict, notFound } from "../lib/errors.js";
-import { NOTIFY, formatMoney, notify } from "../lib/i18n.js";
+import { NOTIFY, moneyVar, notify } from "../lib/i18n.js";
 import { enqueue } from "../lib/jobs.js";
 import { log } from "../lib/logger.js";
 import { getFees, platformFee, type Fees } from "../lib/money.js";
@@ -23,6 +24,18 @@ export async function reserveStock(db: Db, listingId: string, qty: number): Prom
   );
   if (r.rowCount) invalidateCatalog();
   return r.rowCount === 1;
+}
+
+/**
+ * Who pays, as the provider's invoice wants it. Paylink requires a mobile number (features.payerMobile): the
+ * sign-in phone if there is one, else the contact mobile given for payments (PUT /api/me/pay-mobile).
+ */
+export async function payerOf(db: Db, userId: string) {
+  const u = await one(db, "SELECT display_name, phone_enc, pay_mobile_enc, email_enc FROM users WHERE id = $1", [userId]);
+  const mobile = u.phone_enc ?? u.pay_mobile_enc;
+  const payer = { name: u.display_name as string, mobile: mobile ? decrypt(mobile) : null, email: u.email_enc ? decrypt(u.email_enc) : null };
+  if (payments.features.payerMobile && !payer.mobile) throw new AppError(422, "phone_required", "Add a mobile number for the payment page, then try again.");
+  return payer;
 }
 
 export async function releaseStock(db: Db, listingId: string, qty: number): Promise<void> {
@@ -144,15 +157,26 @@ export async function acceptOffer(p: {
     const fees = await getFees(db);
     const q = quoteOffer(o, l, fees);
     if (!(await reserveStock(db, l.id, o.quantity))) throw conflict("Not enough stock left for this offer.");
-    const pay = await one(db, "SELECT * FROM payments WHERE id = $1", [o.payment_id]);
-    if (!pay || pay.status !== "authorized") throw conflict("The buyer's payment authorization is no longer valid.");
-    await db.query("UPDATE offers SET status = 'accepted', accepted_listing_id = $2, accepted_by = $3, updated_at = now() WHERE id = $1", [o.id, l.id, p.by]);
+    // With a card hold the buyer's authorization is captured below; without one (Paylink) the buyer pays now,
+    // within OFFER_PAYMENT_HOURS, while the stock stays reserved for them.
+    const held = !!o.payment_id;
+    let pay = held ? await one(db, "SELECT * FROM payments WHERE id = $1", [o.payment_id]) : null;
+    if (held && (!pay || pay.status !== "authorized")) throw conflict("The buyer's payment authorization is no longer valid.");
+    if (!held)
+      pay = await one(
+        db,
+        `INSERT INTO payments (provider, payer_id, purpose, capture_method, amount_cents, currency) VALUES ($1, $2, 'offer', 'automatic', $3, $4) RETURNING *`,
+        [payments.name, o.buyer_id, q.subtotalCents + q.deliveryFeeCents, o.currency],
+      );
+    const payBy = held ? null : new Date(Date.now() + config.OFFER_PAYMENT_HOURS * 3_600_000);
+    await db.query("UPDATE offers SET status = 'accepted', accepted_listing_id = $2, accepted_by = $3, payment_id = $4, updated_at = now() WHERE id = $1", [o.id, l.id, p.by, pay.id]);
     const order = await one(
       db,
-      `INSERT INTO orders (offer_id, payment_id, buyer_id, seller_id, fulfillment, subtotal_cents, delivery_fee_cents, platform_fee_cents, seller_net_cents, currency)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-      [o.id, pay.id, o.buyer_id, l.seller_id, q.fulfillment, q.subtotalCents, q.deliveryFeeCents, q.platformFeeCents, q.netCents, o.currency],
+      `INSERT INTO orders (offer_id, payment_id, buyer_id, seller_id, fulfillment, subtotal_cents, delivery_fee_cents, platform_fee_cents, seller_net_cents, currency, reservation_expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+      [o.id, pay.id, o.buyer_id, l.seller_id, q.fulfillment, q.subtotalCents, q.deliveryFeeCents, q.platformFeeCents, q.netCents, o.currency, payBy],
     );
+    if (payBy) await enqueue(db, "orders.expire_unpaid", { orderId: order.id }, { runAt: payBy });
     await db.query("INSERT INTO order_items (order_id, listing_id, title, quantity, unit_price_cents) VALUES ($1, $2, $3, $4, $5)", [
       order.id, l.id, l.title, o.quantity, o.unit_price_cents,
     ]);
@@ -166,11 +190,14 @@ export async function acceptOffer(p: {
       ip: p.ip,
       requestId: p.requestId,
     });
-    const amount = formatMoney(o.unit_price_cents, o.currency);
-    await notify(db, o.buyer_id, "offer.accepted", NOTIFY.offerAccepted, { title: l.title, amount }, `/orders/${order.id}`);
+    const amount = moneyVar(o.unit_price_cents, o.currency);
+    if (held) await notify(db, o.buyer_id, "offer.accepted", NOTIFY.offerAccepted, { title: l.title, amount }, `/orders/${order.id}`);
+    else await notify(db, o.buyer_id, "offer.accepted", NOTIFY.offerAcceptedPay, { title: l.title, amount, hours: config.OFFER_PAYMENT_HOURS }, `/orders/${order.id}`);
     if (p.by === "auto_rule") await notify(db, l.seller_id, "offer.auto_accepted", NOTIFY.offerAutoAccepted, { title: l.title, amount }, `/orders/${order.id}`);
-    return { orderId: order.id, ref: pay.provider_ref, amount: q.subtotalCents + q.deliveryFeeCents };
+    return { orderId: order.id, ref: pay.provider_ref, amount: q.subtotalCents + q.deliveryFeeCents, held };
   });
+  // Pay-after-acceptance: the buyer opens the payment page from the order (POST /api/orders/:id/pay).
+  if (!accepted.held) return { orderId: accepted.orderId };
 
   // Capture outside the transaction; the payment.succeeded / payment.failed webhook settles the order.
   const res = await payments.capture(accepted.ref, accepted.amount).catch((err) => {
@@ -236,10 +263,20 @@ async function handleEvent(db: Db, e: ProviderEvent, provider: string, followUps
       return;
     }
     case "payment.succeeded": {
-      if (!["created", "authorized"].includes(pay.status)) return;
+      // A payment that lands after we gave up on it (cancelled/expired) is still real money: record it,
+      // and the order logic below keeps the sale if stock allows or refunds it.
+      if (!["created", "authorized", "cancelled", "expired"].includes(pay.status)) return;
+      // Never fulfil on less money than was asked: a short payment waits for staff instead. (A held card is
+      // captured for the final amount, which can be below the authorization, so this is for direct payments.)
+      if (pay.capture_method === "automatic" && e.data.amount_cents !== undefined && e.data.amount_cents < pay.amount_cents) {
+        await db.query("UPDATE payments SET failure_reason = 'amount_short', updated_at = now() WHERE id = $1", [pay.id]);
+        await audit(db, { actorType: "system", action: "payment.amount_short", targetType: "payment", targetId: pay.id, details: { expected: pay.amount_cents, received: e.data.amount_cents } });
+        log.error({ paymentId: pay.id, expected: pay.amount_cents, received: e.data.amount_cents }, "payment amount short; not fulfilling");
+        return;
+      }
       await db.query("UPDATE payments SET status = 'succeeded', amount_captured_cents = $2, updated_at = now() WHERE id = $1", [pay.id, e.data.amount_cents ?? pay.amount_cents]);
       if (pay.purpose === "checkout") await markCheckoutPaid(db, pay, followUps);
-      else await markOfferOrderPaid(db, pay);
+      else await markOfferOrderPaid(db, pay, followUps);
       return;
     }
     case "payment.failed":
@@ -258,8 +295,14 @@ async function handleEvent(db: Db, e: ProviderEvent, provider: string, followUps
         // Offer payment: the authorization never completed, was voided/expired, or capture failed.
         const o = await one(db, "SELECT * FROM offers WHERE payment_id = $1 FOR UPDATE", [pay.id]);
         if (!o) return;
-        const order = await one(db, "SELECT id FROM orders WHERE offer_id = $1 AND status = 'pending_payment'", [o.id]);
-        if (order) {
+        const order = await one(db, "SELECT id, reservation_expires_at FROM orders WHERE offer_id = $1 AND status = 'pending_payment'", [o.id]);
+        if (order && order.reservation_expires_at && new Date(order.reservation_expires_at) <= new Date()) {
+          // Pay-after-acceptance: the buyer's time ran out and we closed the payment page.
+          await releaseOrder(db, order.id, "offer_payment_lapsed");
+          await db.query("UPDATE offers SET status = 'expired', updated_at = now() WHERE id = $1", [o.id]);
+          const item = await one(db, "SELECT title FROM order_items WHERE order_id = $1", [order.id]);
+          await notify(db, o.buyer_id, "offer.lapsed", NOTIFY.offerPaymentLapsed, { title: item.title }, `/orders/${order.id}`);
+        } else if (order) {
           // Accepted, but capture failed: the sale doesn't happen and the stock goes back.
           await releaseOrder(db, order.id, `offer payment ${status}`);
           await db.query("UPDATE offers SET status = 'failed', updated_at = now() WHERE id = $1", [o.id]);
@@ -290,7 +333,7 @@ async function handleEvent(db: Db, e: ProviderEvent, provider: string, followUps
         await db.query("UPDATE orders SET status = 'refunded' WHERE id = $1", [order.id]);
         await db.query("UPDATE payouts SET status = 'on_hold', updated_at = now() WHERE order_id = $1 AND status = 'pending'", [order.id]);
       }
-      await notify(db, order.buyer_id, "refund", NOTIFY.refunded, { amount: formatMoney(r.amount_cents, p2.currency) }, `/orders/${order.id}`);
+      await notify(db, order.buyer_id, "refund", NOTIFY.refunded, { amount: moneyVar(r.amount_cents, p2.currency) }, `/orders/${order.id}`);
       return;
     }
     case "dispute.created": {
@@ -344,9 +387,7 @@ async function markCheckoutPaid(db: Db, pay: any, followUps: (() => Promise<void
           "INSERT INTO refunds (payment_id, order_id, amount_cents, reason, requested_by) VALUES ($1, $2, $3, 'stock_unavailable_after_late_payment', $4) RETURNING id",
           [pay.id, o.id, o.subtotal_cents + o.delivery_fee_cents, o.buyer_id],
         );
-        followUps.push(async () => {
-          await payments.refund(pay.provider_ref, o.subtotal_cents + o.delivery_fee_cents, refund.id);
-        });
+        followUps.push(() => requestRefund(pay.provider_ref, o.subtotal_cents + o.delivery_fee_cents, refund.id));
         continue;
       }
     } else if (o.status !== "pending_payment") continue;
@@ -360,10 +401,36 @@ async function markCheckoutPaid(db: Db, pay: any, followUps: (() => Promise<void
   await audit(db, { actorType: "system", action: "checkout.paid", targetType: "checkout", targetId: c.id, details: { unfulfillableCents: unfulfillable } });
 }
 
-async function markOfferOrderPaid(db: Db, pay: any) {
+/**
+ * Starts a refund recorded in `refunds`. Providers without a refund API (Paylink) leave it pending: staff refund
+ * in the provider's dashboard, then confirm it in the console, which settles it like a refund webhook.
+ */
+export async function requestRefund(providerRef: string, amountCents: number, refundId: string) {
+  if (!payments.features.apiRefunds) {
+    log.warn({ refundId, amountCents }, "refund waiting for staff: refund it in the payment provider's dashboard, then confirm it in the console");
+    return;
+  }
+  await payments.refund(providerRef, amountCents, refundId);
+}
+
+async function markOfferOrderPaid(db: Db, pay: any, followUps: (() => Promise<void>)[]) {
   const o = await one(db, "SELECT * FROM orders WHERE payment_id = $1 AND offer_id IS NOT NULL FOR UPDATE", [pay.id]);
-  if (!o || o.status !== "pending_payment") return;
-  await db.query("UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1", [o.id]);
+  if (!o) return;
+  if (o.status === "cancelled") {
+    // Paid after the hold lapsed: keep the sale if the stock is still there, otherwise refund in full.
+    const it = await one(db, "SELECT listing_id, quantity FROM order_items WHERE order_id = $1", [o.id]);
+    if (!(await reserveStock(db, it.listing_id, it.quantity))) {
+      await db.query("UPDATE orders SET status = 'refunded' WHERE id = $1", [o.id]);
+      const refund = await one(
+        db,
+        "INSERT INTO refunds (payment_id, order_id, amount_cents, reason, requested_by) VALUES ($1, $2, $3, 'stock_unavailable_after_late_payment', $4) RETURNING id",
+        [pay.id, o.id, o.subtotal_cents + o.delivery_fee_cents, o.buyer_id],
+      );
+      followUps.push(() => requestRefund(pay.provider_ref, o.subtotal_cents + o.delivery_fee_cents, refund.id));
+      return;
+    }
+  } else if (o.status !== "pending_payment") return;
+  await db.query("UPDATE orders SET status = 'paid', paid_at = now(), reservation_expires_at = NULL WHERE id = $1", [o.id]);
   await db.query("UPDATE offers SET status = 'fulfilled', updated_at = now() WHERE id = $1", [o.offer_id]);
   const item = await one(db, "SELECT i.title, l.delivery_days FROM order_items i JOIN listings l ON l.id = i.listing_id WHERE i.order_id = $1", [o.id]);
   await notify(db, o.seller_id, "order.paid", NOTIFY.orderPaid, { title: item.title, days: item.delivery_days }, `/orders/${o.id}`);
@@ -379,6 +446,7 @@ export async function cancelCheckout(checkoutId: string, reason: string) {
   });
   // Ask the provider to expire the session first, so a late payment can't succeed after release.
   if (ref) await payments.cancel(ref).catch(() => {});
+  if (ref && (await settleIfPaid(ref))) return;
   await tx(SYSTEM, async (db) => {
     const c = await one(db, "UPDATE checkouts SET status = 'cancelled' WHERE id = $1 AND status = 'pending_payment' RETURNING id, payment_id", [checkoutId]);
     if (!c) return;
@@ -386,5 +454,100 @@ export async function cancelCheckout(checkoutId: string, reason: string) {
     for (const o of await many(db, "SELECT id FROM orders WHERE checkout_id = $1", [checkoutId])) await releaseOrder(db, o.id, reason);
   });
 }
+
+/**
+ * If the provider says this payment went through (it raced our cancel, or its webhook is late), applies it
+ * and returns true, so the caller doesn't release what was just paid for.
+ */
+export async function settleIfPaid(ref: string): Promise<boolean> {
+  const remote = await payments.retrieve(ref).catch(() => null);
+  if (remote?.status !== "succeeded") return false;
+  await applyPaymentEvent({
+    id: `reconcile:${ref}:succeeded`,
+    type: "payment.succeeded",
+    created: Math.floor(Date.now() / 1000),
+    data: { ref, amount_cents: remote.amountCapturedCents || undefined, reason: "reconciled" },
+  });
+  return true;
+}
+
+/** An accepted offer the buyer didn't pay for in time (pay-after-acceptance): the stock goes back on sale. */
+export async function expireUnpaidOfferOrder(orderId: string) {
+  const ref = await tx(SYSTEM, async (db) => {
+    const o = await one(
+      db,
+      "SELECT o.status, o.reservation_expires_at, p.provider_ref FROM orders o JOIN payments p ON p.id = o.payment_id WHERE o.id = $1 AND o.offer_id IS NOT NULL",
+      [orderId],
+    );
+    if (!o || o.status !== "pending_payment" || new Date(o.reservation_expires_at) > new Date()) return undefined;
+    return (o.provider_ref as string | null) ?? null;
+  });
+  if (ref === undefined) return;
+  if (ref) {
+    await payments.cancel(ref).catch(() => {});
+    if (await settleIfPaid(ref)) return;
+  }
+  await tx(SYSTEM, async (db) => {
+    const o = await one(db, "SELECT * FROM orders WHERE id = $1 FOR UPDATE", [orderId]);
+    if (!o || o.status !== "pending_payment") return;
+    if (!(await releaseOrder(db, orderId, "offer_payment_lapsed"))) return;
+    await db.query("UPDATE payments SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'created'", [o.payment_id]);
+    await db.query("UPDATE offers SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'accepted'", [o.offer_id]);
+    const item = await one(db, "SELECT title FROM order_items WHERE order_id = $1", [orderId]);
+    await notify(db, o.buyer_id, "offer.lapsed", NOTIFY.offerPaymentLapsed, { title: item.title }, `/orders/${orderId}`);
+  });
+}
+
+/**
+ * The hosted payment page for an order awaiting payment after an accepted offer. Created on first use and
+ * reused while it's valid, so the buyer can come back to it from the order page or a notification.
+ */
+export async function offerOrderPaymentUrl(orderId: string, buyerId: string): Promise<string> {
+  const o = await tx(SYSTEM, (db) =>
+    one(
+      db,
+      `SELECT o.id, o.status, o.reservation_expires_at, o.subtotal_cents + o.delivery_fee_cents AS total, o.currency,
+              p.id AS payment_id, p.status AS payment_status, p.checkout_url, i.title
+       FROM orders o JOIN payments p ON p.id = o.payment_id JOIN order_items i ON i.order_id = o.id
+       WHERE o.id = $1 AND o.buyer_id = $2 AND o.offer_id IS NOT NULL`,
+      [orderId, buyerId],
+    ),
+  );
+  if (!o) throw notFound();
+  if (o.status !== "pending_payment" || o.payment_status !== "created" || new Date(o.reservation_expires_at) <= new Date())
+    throw conflict("This order can't be paid anymore.");
+  if (o.checkout_url && o.checkout_url !== CREATING) return o.checkout_url;
+  const payer = await tx(SYSTEM, (db) => payerOf(db, buyerId));
+  // Exactly one payment page per payment: a second page could be paid without us knowing its reference.
+  const claimed = await tx(SYSTEM, (db) =>
+    one(
+      db,
+      // A claim left behind by a crashed request frees itself after two minutes.
+      `UPDATE payments SET checkout_url = $2, updated_at = now()
+       WHERE id = $1 AND (checkout_url IS NULL OR (checkout_url = $2 AND updated_at < now() - interval '2 minutes')) RETURNING id`,
+      [o.payment_id, CREATING],
+    ),
+  );
+  if (!claimed) throw conflict("The payment page is being prepared. Try again in a moment.");
+  try {
+    const session = await payments.createCheckout({
+      paymentId: o.payment_id,
+      amountCents: o.total,
+      currency: o.currency,
+      captureMethod: "automatic",
+      description: o.title,
+      returnUrl: `/orders/${orderId}`,
+      expiresAt: new Date(o.reservation_expires_at),
+      customer: payer,
+    });
+    await tx(SYSTEM, (db) => db.query("UPDATE payments SET provider_ref = $2, checkout_url = $3, updated_at = now() WHERE id = $1", [o.payment_id, session.ref, session.checkoutUrl]));
+    return session.checkoutUrl;
+  } catch (err) {
+    await tx(SYSTEM, (db) => db.query("UPDATE payments SET checkout_url = NULL WHERE id = $1 AND checkout_url = $2", [o.payment_id, CREATING]));
+    log.error({ err: (err as Error).message, orderId }, "payment page creation failed");
+    throw new AppError(502, "payment_unavailable", "Payments are unavailable right now. Nothing was charged; try again shortly.");
+  }
+}
+const CREATING = "creating";
 
 export const reservationMinutes = () => config.CHECKOUT_RESERVATION_MINUTES;

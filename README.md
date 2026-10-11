@@ -1,7 +1,8 @@
 # Walashy
 
-A mobile-first marketplace for used and new phones and laptops in Saudi Arabia, in Arabic and
-English. Walashy sits between sellers and buyers: sellers list in about three minutes (optionally
+A mobile-first marketplace for used and new phones in Saudi Arabia, Arabic first, with English.
+(Laptops are built in but switched off for now; see `ACTIVE_CATEGORIES` in
+`server/src/modules/listing-rules.ts`.) Walashy sits between sellers and buyers: sellers list in about three minutes (optionally
 by uploading a screenshot of the device's About screen), buyers search in plain language, chat
 without sharing phone numbers, make offers, and pay through the platform.
 
@@ -57,11 +58,16 @@ Local Saudi format works too (`0500001001`).
 
 | Account | Number | Role |
 | --- | --- | --- |
-| متجر الجوالات | +966500001001 | Verified seller (iPhones), Arabic |
-| سارة | +966500001002 | Seller |
-| TechHub Laptops | +966500001003 | Verified seller (laptops, bulk stock) |
-| عمر | +966500002001 | Buyer with an authorized offer |
+| متجر الجوالات | +966500001001 | Verified shop, Riyadh: iPhones in quantity |
+| جوال بلس | +966500001004 | Verified shop, Jeddah: Samsung, some iPhone and Xiaomi |
+| ركن التقنية | +966500001003 | Verified shop, Dammam: Pixel, OnePlus, Xiaomi, Honor, refurbished |
+| سارة / خالد / نورة / فهد | +966500001002 / 1005 / 1006 / 1007 | Private sellers with one to three phones |
+| عمر / ريم / ماجد / عبدالله | +966500002001 / 2002 / 2003 / 2004 | Buyers with authorized offers and reviews |
 | Walashy Admin | +966500009999 | Admin; needs the authenticator code |
+
+The seed is versioned and additive (`npm run seed` adds only what is missing). It creates ~40
+phones, the same model from several sellers, new (retail) prices for savings, buyer offers on many
+phones, and completed orders with reviews.
 
 Sample About-screen images for the AI flow are in [seed/](seed/) (English iPhone, Arabic iPhone,
 Windows laptop).

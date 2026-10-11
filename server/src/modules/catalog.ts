@@ -9,10 +9,22 @@ import { notFound } from "../lib/errors.js";
 import { actorOf, idParam, noStore, parse } from "../http.js";
 import { CONDITIONS, CONDITION_LABELS, publicSpecs } from "./listing-rules.js";
 import { parseQuery } from "./search-parse.js";
+import { catalogTree, openCategories, type CategoryNode } from "../lib/taxonomy.js";
+
+const csv = (max: number) =>
+  z
+    .string()
+    .max(400)
+    .optional()
+    .transform((v) => (v ? [...new Set(v.split(",").map((x) => x.trim()).filter(Boolean))].slice(0, max) : []));
 
 const searchQuery = z.object({
   q: z.string().max(200).optional().default(""),
-  category: z.enum(["phone", "laptop"]).optional(),
+  category: z.string().max(30).optional(),
+  brand: csv(12),
+  series: csv(12),
+  model: csv(24),
+  storage: csv(8).transform((v) => v.map(Number).filter((n) => Number.isInteger(n) && n > 0)),
   maxPrice: z.coerce.number().int().min(1).optional(),
   minPrice: z.coerce.number().int().min(0).optional(),
   minCondition: z.enum(CONDITIONS).optional(),
@@ -20,8 +32,9 @@ const searchQuery = z.object({
   delivery: z.enum(["delivery", "pickup", "any"]).optional(),
   city: z.string().max(60).optional(),
   productId: z.uuid().optional(),
-  sort: z.enum(["best", "price", "newest"]).default("best"),
-  limit: z.coerce.number().int().min(1).max(60).default(30),
+  sellerId: z.uuid().optional(),
+  sort: z.enum(["best", "price", "newest", "savings"]).default("best"),
+  limit: z.coerce.number().int().min(1).max(192).default(48),
 });
 
 /** Public catalog data only, so responses are safe to share between users and cache in a CDN. */
@@ -33,15 +46,42 @@ export async function catalogRoutes(app: FastifyInstance) {
   // Public market settings the app needs before sign-in.
   app.get("/api/config", async (_req, reply) => {
     publicCache(reply, 300);
-    return { currency: config.CURRENCY, country: config.COUNTRY, countryCode: config.DEFAULT_COUNTRY_CODE, sandboxPayments: payments.isSandbox, locales: ["ar", "en"] };
+    return {
+      currency: config.CURRENCY,
+      country: config.COUNTRY,
+      countryCode: config.DEFAULT_COUNTRY_CODE,
+      sandboxPayments: payments.isSandbox,
+      // Offers are paid once a seller accepts (no card hold with this provider), within this many hours.
+      offerPayLater: !payments.features.hold,
+      offerPaymentHours: config.OFFER_PAYMENT_HOURS,
+      // Off until an SMS provider is set up; people then sign in with e-mail only.
+      phoneSignIn: config.OTP_PROVIDER !== "off",
+      locales: ["ar", "en"],
+    };
+  });
+
+  // Categories open for buying and selling, as staff named and ordered them.
+  app.get("/api/catalog/categories", async (_req, reply) => {
+    publicCache(reply, 30);
+    const tree = await catalogTree();
+    return { categories: tree.filter((c) => c.visible).map((c) => ({ key: c.key, labelEn: c.labelEn, labelAr: c.labelAr })) };
   });
 
   app.get("/api/catalog/search", async (req, reply) => {
     const p = parse(searchQuery, req.query);
     const parsed = parseQuery(p.q);
+    const open = await openCategories();
+    // The tab chosen, else what the words asked for ("macbook" → laptops), else the first open category.
+    const asked = p.category ?? parsed.category;
+    const category = asked && open.includes(asked) ? asked : (open[0] ?? null);
     const f = {
       terms: parsed.terms,
-      category: p.category ?? parsed.category,
+      category,
+      closedCategory: asked && !open.includes(asked) ? asked : null,
+      brands: p.brand,
+      series: p.series,
+      models: p.model,
+      storages: p.storage,
       maxPriceCents: p.maxPrice ?? parsed.maxPriceCents,
       minPriceCents: p.minPrice ?? parsed.minPriceCents,
       minCondition: p.minCondition ?? parsed.minCondition,
@@ -49,11 +89,44 @@ export async function catalogRoutes(app: FastifyInstance) {
       delivery: p.delivery ?? (parsed.delivery ? "delivery" : parsed.pickup ? "pickup" : "any"),
       city: p.city?.trim() || undefined,
       productId: p.productId,
+      sellerId: p.sellerId,
       sort: p.sort,
       limit: p.limit,
     };
     publicCache(reply, 15);
     return cached(`search:${JSON.stringify(f)}`, 15_000, () => runSearch(f));
+  });
+
+  // What buyers want right now: active, authorized offers grouped by phone (public aggregates only).
+  app.get("/api/catalog/demand", async (_req, reply) => {
+    publicCache(reply, 30);
+    return cached("demand", 30_000, () =>
+      tx(SYSTEM, async (db) => {
+        const rows = await many(
+          db,
+          `SELECT pr.id, pr.brand, pr.model, pr.storage_gb, pr.new_price_cents,
+                  max(o.unit_price_cents) AS best_offer_cents, count(*)::int AS offer_count, sum(o.quantity)::int AS units,
+                  (SELECT min(l.price_cents) FROM listings l WHERE l.product_id = pr.id AND l.status = 'active') AS lowest_ask_cents
+           FROM offers o JOIN products pr ON pr.id = o.product_id
+           WHERE o.status = 'active' AND o.expires_at > now() AND pr.category = ANY($1)
+           GROUP BY pr.id ORDER BY count(*) DESC, max(o.unit_price_cents) DESC LIMIT 12`,
+          [await openCategories()],
+        );
+        return {
+          products: rows.map((r) => ({
+            productId: r.id,
+            brand: r.brand,
+            name: productName(r),
+            bestOfferCents: r.best_offer_cents,
+            offerCount: r.offer_count,
+            units: r.units,
+            lowestAskCents: r.lowest_ask_cents,
+            newPriceCents: r.new_price_cents,
+            currency: config.CURRENCY,
+          })),
+        };
+      }),
+    );
   });
 
   app.get("/api/catalog/listings/:id", async (req, reply) => {
@@ -67,7 +140,7 @@ export async function catalogRoutes(app: FastifyInstance) {
   app.get("/api/catalog/products/:id", async (req, reply) => {
     const { id } = parse(idParam, req.params);
     const data = await tx(ANON, async (db) => {
-      const p = await one(db, "SELECT id, category, brand, model, storage_gb FROM products WHERE id = $1", [id]);
+      const p = await one(db, "SELECT id, category, brand, model, storage_gb, new_price_cents FROM products WHERE id = $1", [id]);
       if (!p) return null;
       const stats = await one(
         db,
@@ -81,7 +154,8 @@ export async function catalogRoutes(app: FastifyInstance) {
       return {
         id: p.id,
         category: p.category,
-        name: [p.brand, p.model, p.storage_gb ? `${p.storage_gb} GB` : null].filter(Boolean).join(" "),
+        name: productName(p),
+        newPriceCents: p.new_price_cents,
         lowestAskCents: stats.lowest_ask_cents,
         bestOfferCents: stats.best_offer_cents,
         listingCount: stats.listing_count,
@@ -170,9 +244,22 @@ export async function sellerRating(db: Db, sellerId: string) {
   return { average: r.avg, count: r.count };
 }
 
+const productName = (p: { brand: string; model: string; storage_gb: number | null }) =>
+  [p.brand, p.model, p.storage_gb ? `${p.storage_gb} GB` : null].filter(Boolean).join(" ");
+
+/** Percent below the new price. Not shown for phones sold for parts: they are not comparable to a new one. */
+const savingsPct = (price: number, newPrice: number | null, condition?: string) =>
+  newPrice && newPrice > price && condition !== "for_parts" ? Math.round((1 - price / newPrice) * 100) : null;
+
 type Filters = {
   terms: string[];
-  category?: "phone" | "laptop";
+  category: string | null;
+  /** A category the search asked for that isn't open, so the app can say so instead of showing something else. */
+  closedCategory: string | null;
+  brands: string[];
+  series: string[];
+  models: string[];
+  storages: number[];
   maxPriceCents?: number;
   minPriceCents?: number;
   minCondition?: string;
@@ -180,26 +267,39 @@ type Filters = {
   delivery: string;
   city?: string;
   productId?: string;
+  sellerId?: string;
   sort: string;
   limit: number;
 };
 
-async function runSearch(f: Filters) {
-  const where = ["l.status = 'active'", "l.quantity_available >= $1"];
-  const params: unknown[] = [f.quantity];
+/** WHERE clause for a search. Facets reuse it without their own filter, so counts show what each choice would add. */
+function searchWhere(f: Filters, skip: { storage?: boolean } = {}) {
+  const where = ["l.status = 'active'", "l.quantity_available >= $1", "l.category = $2"];
+  const params: unknown[] = [f.quantity, f.category];
+  if (f.closedCategory || !f.category) where.push("false");
   const add = (sql: string, v: unknown) => {
     params.push(v);
-    where.push(sql.replace("?", `$${params.length}`));
+    where.push(sql.replaceAll("?", `$${params.length}`));
   };
   let rank: string | null = null;
   if (f.terms.length) {
     params.push(f.terms.map((t) => `${t}:*`).join(" & "));
     const i = params.length;
-    where.push(`(l.search_tsv @@ to_tsquery('simple', $${i}) OR l.title ILIKE $${i + 1})`);
     params.push(`%${f.terms.join("%")}%`);
+    where.push(`(l.search_tsv @@ to_tsquery('simple', $${i}) OR l.title ILIKE $${i + 1})`);
     rank = `ts_rank(l.search_tsv, to_tsquery('simple', $${i}))`;
   }
-  if (f.category) add("l.category = ?", f.category);
+  // Brand, series and model follow the staff catalog, so regrouping a model there moves its listings with it.
+  const inCatalog = (column: string, values: string[]) =>
+    add(
+      `pr.catalog_model_id IN (SELECT cm.id FROM catalog_models cm JOIN catalog_series cs ON cs.id = cm.series_id
+         JOIN catalog_brands cb ON cb.id = cs.brand_id WHERE lower(${column}) = ANY(?))`,
+      values.map((v) => v.toLowerCase()),
+    );
+  if (f.brands.length) inCatalog("cb.name", f.brands);
+  if (f.series.length) inCatalog("cs.name", f.series);
+  if (f.models.length) inCatalog("cm.name", f.models);
+  if (f.storages.length && !skip.storage) add("pr.storage_gb = ANY(?)", f.storages);
   if (f.maxPriceCents) add("l.price_cents <= ?", f.maxPriceCents);
   if (f.minPriceCents) add("l.price_cents >= ?", f.minPriceCents);
   if (f.minCondition) add("condition_rank(l.condition) >= condition_rank(?)", f.minCondition);
@@ -207,29 +307,74 @@ async function runSearch(f: Filters) {
   if (f.delivery === "pickup") where.push("l.pickup_available");
   if (f.city) add("l.city ILIKE ?", f.city);
   if (f.productId) add("l.product_id = ?", f.productId);
+  if (f.sellerId) add("l.seller_id = ?", f.sellerId);
+  return { where: where.join(" AND "), params, rank };
+}
+
+/** The tabs the store shows, exactly as staff arranged them: visible entries only, in their order. */
+function browseTabs(tree: CategoryNode[], category: string | null) {
+  const labels = (n: { labelEn: string; labelAr: string }) => ({ labelEn: n.labelEn, labelAr: n.labelAr });
+  const open = tree.filter((c) => c.visible);
+  const brands = open.find((c) => c.key === category)?.brands.filter((b) => b.visible) ?? [];
+  return {
+    categories: open.map((c) => ({ key: c.key, ...labels(c) })),
+    brands: brands.map((b) => ({ brand: b.name, ...labels(b) })),
+    models: brands.map((b) => ({
+      brand: b.name,
+      series: b.series
+        .filter((s) => s.visible)
+        .map((s) => ({ series: s.name, ...labels(s), models: s.models.filter((m) => m.visible).map((m) => ({ model: m.name, ...labels(m) })) })),
+    })),
+  };
+}
+
+async function runSearch(f: Filters) {
+  const { where, params, rank } = searchWhere(f);
   const order =
-    f.sort === "price" ? "l.price_cents ASC, l.published_at DESC" : f.sort === "best" && rank ? `${rank} DESC, l.published_at DESC` : "l.published_at DESC";
+    f.sort === "price"
+      ? "l.price_cents ASC, l.published_at DESC"
+      : f.sort === "savings"
+        ? "(CASE WHEN l.condition = 'for_parts' THEN NULL ELSE 1 - l.price_cents::float / nullif(pr.new_price_cents, 0) END) DESC NULLS LAST, l.published_at DESC"
+        : f.sort === "best" && rank
+          ? `${rank} DESC, l.published_at DESC`
+          : "l.published_at DESC";
   params.push(f.limit);
 
   return tx(ANON, async (db) => {
     const rows = await many(
       db,
-      `SELECT l.id, l.title, l.category, l.condition, l.price_cents, l.currency, l.quantity_available, l.city,
+      `SELECT l.id, l.title, l.category, l.brand, l.model, l.condition, l.price_cents, l.currency, l.quantity_available, l.city,
               l.pickup_available, l.delivery_available, l.delivery_fee_cents, l.delivery_days, l.product_id, l.published_at,
+              pr.storage_gb, pr.new_price_cents,
               p.display_name AS seller_name, p.seller_status, p.id AS seller_id,
               (SELECT m.id FROM media m WHERE m.listing_id = l.id AND m.kind = 'photo' AND m.is_public
                  ORDER BY m.position, m.created_at LIMIT 1) AS cover_id,
               (SELECT round(avg(r.rating)::numeric, 1)::float FROM reviews r WHERE r.seller_id = l.seller_id AND r.hidden_at IS NULL) AS rating,
               (SELECT count(*)::int FROM reviews r WHERE r.seller_id = l.seller_id AND r.hidden_at IS NULL) AS review_count
-       FROM listings l JOIN public_profiles p ON p.id = l.seller_id
-       WHERE ${where.join(" AND ")}
+       FROM listings l JOIN public_profiles p ON p.id = l.seller_id JOIN products pr ON pr.id = l.product_id
+       WHERE ${where}
        ORDER BY ${order} LIMIT $${params.length}`,
       params,
     );
+
+    // Total matches, so the page can say "48 of 112" instead of stopping silently at the limit.
+    const total = (await one(db, `SELECT count(*)::int AS n FROM listings l JOIN products pr ON pr.id = l.product_id WHERE ${where}`, params.slice(0, -1)))?.n ?? rows.length;
+    const st = searchWhere(f, { storage: true });
+    const storages = await many(
+      db,
+      `SELECT pr.storage_gb AS gb, count(*)::int AS n FROM listings l JOIN products pr ON pr.id = l.product_id
+       WHERE ${st.where} AND pr.storage_gb IS NOT NULL GROUP BY pr.storage_gb ORDER BY pr.storage_gb`,
+      st.params,
+    );
+
     return {
       filters: {
         terms: f.terms,
-        category: f.category ?? null,
+        category: f.category,
+        brands: f.brands,
+        series: f.series,
+        models: f.models,
+        storages: f.storages,
         maxPriceCents: f.maxPriceCents ?? null,
         minPriceCents: f.minPriceCents ?? null,
         minCondition: f.minCondition ?? null,
@@ -237,6 +382,9 @@ async function runSearch(f: Filters) {
         delivery: f.delivery,
         city: f.city ?? null,
       },
+      total,
+      notice: f.closedCategory === "laptop" ? "laptops_soon" : null,
+      facets: { ...browseTabs(await catalogTree(), f.category), storages: storages.map((r) => ({ gb: r.gb, count: r.n })) },
       results: rows.map((r) => {
         const useDelivery = f.delivery === "delivery" || (!r.pickup_available && r.delivery_available);
         const subtotal = r.price_cents * f.quantity;
@@ -245,9 +393,14 @@ async function runSearch(f: Filters) {
           id: r.id,
           title: r.title,
           category: r.category,
+          brand: r.brand,
+          model: r.model,
+          storageGb: r.storage_gb,
           condition: r.condition,
           conditionLabel: CONDITION_LABELS[r.condition],
           priceCents: r.price_cents,
+          newPriceCents: r.new_price_cents,
+          savingsPct: savingsPct(r.price_cents, r.new_price_cents, r.condition),
           currency: r.currency,
           quantityAvailable: r.quantity_available,
           city: r.city,
@@ -256,6 +409,7 @@ async function runSearch(f: Filters) {
           deliveryFeeCents: r.delivery_fee_cents,
           deliveryDays: r.delivery_days,
           productId: r.product_id,
+          publishedAt: r.published_at,
           coverUrl: r.cover_id ? publicMediaUrl(r.cover_id, "thumb") : null,
           seller: { id: r.seller_id, displayName: r.seller_name, verified: r.seller_status === "verified", rating: r.rating, reviewCount: r.review_count },
           quote: { quantity: f.quantity, subtotalCents: subtotal, deliveryFeeCents: deliveryFee, totalCents: subtotal + deliveryFee, fulfillment: useDelivery ? "delivery" : "pickup" },
@@ -278,8 +432,18 @@ async function listingDetail(id: string) {
     const rating = await sellerRating(db, l.seller_id);
     const bestOffer = await one(
       db,
-      `SELECT max(unit_price_cents) AS cents FROM offers WHERE product_id = $1 AND status = 'active' AND expires_at > now()`,
+      `SELECT max(unit_price_cents) AS cents, count(*)::int AS n FROM offers WHERE product_id = $1 AND status = 'active' AND expires_at > now()`,
       [l.product_id],
+    );
+    const product = await one(db, "SELECT brand, model, storage_gb, new_price_cents FROM products WHERE id = $1", [l.product_id]);
+    // Same phone from other sellers: the fastest way to see whether this price is fair.
+    const others = await many(
+      db,
+      `SELECT o.id, o.price_cents, o.currency, o.condition, o.city, o.delivery_available, p.display_name, p.seller_status,
+              (SELECT m.id FROM media m WHERE m.listing_id = o.id AND m.kind = 'photo' AND m.is_public ORDER BY m.position LIMIT 1) AS cover_id
+       FROM listings o JOIN public_profiles p ON p.id = o.seller_id
+       WHERE o.product_id = $1 AND o.id <> $2 AND o.status = 'active' ORDER BY o.price_cents LIMIT 6`,
+      [l.product_id, id],
     );
     return {
       id: l.id,
@@ -306,6 +470,21 @@ async function listingDetail(id: string) {
       photos: photos.map((m) => ({ id: m.id, view: m.view, url: publicMediaUrl(m.id, "full"), thumbUrl: publicMediaUrl(m.id, "thumb"), width: m.width, height: m.height })),
       seller: { id: l.seller_id, displayName: l.seller_name, verified: l.seller_status === "verified", city: l.seller_city, memberSince: l.seller_since, rating },
       bestOfferCents: bestOffer?.cents ?? null,
+      offerCount: bestOffer?.n ?? 0,
+      brand: product?.brand ?? l.brand,
+      storageGb: product?.storage_gb ?? null,
+      newPriceCents: product?.new_price_cents ?? null,
+      savingsPct: savingsPct(l.price_cents, product?.new_price_cents ?? null, l.condition),
+      otherSellers: others.map((o) => ({
+        id: o.id,
+        priceCents: o.price_cents,
+        currency: o.currency,
+        condition: o.condition,
+        city: o.city,
+        deliveryAvailable: o.delivery_available,
+        seller: { displayName: o.display_name, verified: o.seller_status === "verified" },
+        coverUrl: o.cover_id ? publicMediaUrl(o.cover_id, "thumb") : null,
+      })),
     };
   });
 }

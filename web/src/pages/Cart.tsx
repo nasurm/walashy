@@ -5,9 +5,11 @@ import { useCart } from "../lib/cart";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
 import { useRequireAuth, useSession } from "../lib/session";
+import { formatAddress, type Address } from "../lib/saudi";
 import { useAsync } from "../lib/useAsync";
 import { IconCheck, IconStore, IconTruck, IconX } from "../ui/icons";
 import { AsyncButton, Empty, ErrorState, Field, Loading, Notice, PageHeader, QtyStepper, SandboxBanner } from "../ui/kit";
+import { PaymentError } from "./Offers";
 
 type Quote = {
   currency: string;
@@ -18,13 +20,22 @@ type Quote = {
 };
 
 export function CartPage() {
-  const { t, money } = useI18n();
+  const { t, money, locale } = useI18n();
   const cart = useCart();
   const { me } = useSession();
   const requireAuth = useRequireAuth();
   const [address, setAddress] = useState("");
+  const signedIn = !!me;
+  // Prefill the saved National Address from the profile; the buyer can still edit it for this order.
+  useEffect(() => {
+    if (!signedIn) return;
+    api<{ address: Address | null }>("/api/me/profile")
+      .then((p) => p.address && setAddress((cur) => cur || formatAddress(p.address!, locale)))
+      .catch(() => {});
+  }, [signedIn, locale]);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needsPhone, setNeedsPhone] = useState(false);
   const body = useMemo(() => ({ items: cart.items.map((i) => ({ listingId: i.listingId, quantity: i.quantity, fulfillment: i.fulfillment })) }), [cart.items]);
   // One idempotency key per cart content: retrying the same cart can never create a second checkout.
   const keyRef = useRef<{ sig: string; key: string } | null>(null);
@@ -112,7 +123,11 @@ export function CartPage() {
           </Field>
         </div>
       )}
-      {error && <div style={{ marginTop: "var(--s3)" }}><Notice kind="bad">{error}</Notice></div>}
+      {error && (
+        <div style={{ marginTop: "var(--s3)" }}>
+          {needsPhone ? <PaymentError error={new ApiError(422, "phone_required", error)} /> : <Notice kind="bad">{error}</Notice>}
+        </div>
+      )}
 
       <div className="sticky-cta stack">
         {quote?.sandbox && <SandboxBanner />}
@@ -132,6 +147,7 @@ export function CartPage() {
               } catch (e) {
                 const err = e as ApiError;
                 setError(err.message);
+                setNeedsPhone(err.code === "phone_required");
                 if (err.code === "cart_problems") setQuote((q) => (q ? { ...q, problems: err.details.problems } : q));
               }
             }}

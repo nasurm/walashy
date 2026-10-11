@@ -1,6 +1,7 @@
 import { FIELD_LABELS } from "../adapters/ai/types.js";
 import { publicMediaUrl, signMediaUrl } from "../adapters/storage/index.js";
 
+/** Every category the app knows how to list. Which are open is up to staff (catalog_categories.visible). */
 export type Category = "phone" | "laptop";
 export type SpecEntry = { value: string; source: "ai" | "seller"; confidence?: "high" | "medium" | "low"; confirmed: boolean; note?: string };
 export type Specs = Record<string, SpecEntry>;

@@ -29,6 +29,7 @@ import {
   type Category,
   type Specs,
 } from "./listing-rules.js";
+import { openCategories, resolveModel } from "../lib/taxonomy.js";
 
 const ownedListing = async (db: Db, id: string, userId: string) => {
   const l = await one(db, "SELECT * FROM listings WHERE id = $1 AND seller_id = $2 AND status <> 'removed' FOR UPDATE", [id, userId]);
@@ -130,6 +131,7 @@ export async function listingRoutes(app: FastifyInstance) {
     noStore(reply);
     const u = requireUser(req);
     const body = parse(z.object({ category: z.enum(["phone", "laptop"]), mode: z.enum(["manual", "ai"]) }), req.body);
+    if (!(await openCategories()).includes(body.category)) throw badRequest(`${body.category === "laptop" ? "Laptops" : "Phones"} can't be listed right now.`);
     await rateLimit([{ key: `listing:create:${u.id}:1h`, max: 30, windowSec: 3600 }]);
     const row = await tx(actorOf(req), async (db) => {
       const city = (await one(db, "SELECT city FROM users WHERE id = $1", [u.id]))?.city ?? "";
@@ -260,9 +262,11 @@ export async function listingRoutes(app: FastifyInstance) {
       const specs = l.specs as Specs;
       const sgb = storageGb(specs.storage?.value);
       const slug = productSlug(l.category, specs.brand.value, specs.model.value, sgb);
+      // A phone staff haven't added yet joins the catalog hidden, waiting for their review.
+      const modelId = await resolveModel(db, l.category, specs.brand.value, specs.model.value, "suggest");
       await db.query(
-        `INSERT INTO products (category, brand, model, storage_gb, slug) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (slug) DO NOTHING`,
-        [l.category, specs.brand.value, specs.model.value, sgb, slug],
+        `INSERT INTO products (category, brand, model, storage_gb, slug, catalog_model_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (slug) DO NOTHING`,
+        [l.category, specs.brand.value, specs.model.value, sgb, slug, modelId],
       );
       const product = await one(db, "SELECT id FROM products WHERE slug = $1", [slug]);
       await db.query(
@@ -473,7 +477,7 @@ export async function listingRoutes(app: FastifyInstance) {
   });
 }
 
-async function readUpload(req: FastifyRequest): Promise<Buffer> {
+export async function readUpload(req: FastifyRequest): Promise<Buffer> {
   if (!req.isMultipart()) throw badRequest("Upload the image as a file.");
   let file;
   try {

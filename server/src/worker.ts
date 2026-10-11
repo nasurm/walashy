@@ -6,12 +6,12 @@ import { smsProvider } from "./adapters/sms/index.js";
 import { config } from "./config.js";
 import { decrypt } from "./lib/crypto.js";
 import { SYSTEM, many, one, pool, tx } from "./lib/db.js";
-import { NOTIFY, formatMoney, notify } from "./lib/i18n.js";
+import { NOTIFY, moneyVar, notify } from "./lib/i18n.js";
 import { enqueue, type JobType } from "./lib/jobs.js";
 import { log } from "./lib/logger.js";
 import { getFees } from "./lib/money.js";
 import { runExtraction } from "./modules/ai-pipeline.js";
-import { BEST_ORDER, ELIGIBLE, acceptOffer, applyPaymentEvent, cancelCheckout, quoteOffer } from "./modules/commerce.js";
+import { BEST_ORDER, ELIGIBLE, acceptOffer, applyPaymentEvent, cancelCheckout, expireUnpaidOfferOrder, quoteOffer } from "./modules/commerce.js";
 import { completeOrder } from "./modules/market.js";
 
 const WORKER_ID = `${hostname()}:${process.pid}`;
@@ -25,7 +25,8 @@ export const handlers: Record<JobType, Handler> = {
 
   "notify.sms": async (p) => {
     const u = await tx(SYSTEM, (db) => one(db, "SELECT phone_enc, locale FROM users WHERE id = $1 AND status = 'active'", [p.userId]));
-    if (u) await smsProvider.send(decrypt(u.phone_enc), u.locale === "ar" ? p.ar : p.en);
+    // Accounts registered by e-mail have no phone number.
+    if (u?.phone_enc) await smsProvider.send(decrypt(u.phone_enc), u.locale === "ar" ? p.ar : p.en);
   },
 
   // New authorized offer, or a listing changed: notify sellers and run seller-enabled auto-accept rules.
@@ -61,7 +62,7 @@ export const handlers: Record<JobType, Handler> = {
       }
       if (p.offerId && best.offer.id === p.offerId) {
         await tx(SYSTEM, (db) =>
-          notify(db, l.seller_id, "offer.match", NOTIFY.offerMatch, { title: l.title, amount: formatMoney(best.offer.unit_price_cents, best.offer.currency) }, `/sell/${l.id}/offers`),
+          notify(db, l.seller_id, "offer.match", NOTIFY.offerMatch, { title: l.title, amount: moneyVar(best.offer.unit_price_cents, best.offer.currency) }, `/sell/${l.id}/offers`),
         );
       }
     }
@@ -80,6 +81,9 @@ export const handlers: Record<JobType, Handler> = {
   },
 
   "checkout.expire": async (p) => cancelCheckout(p.checkoutId, "reservation_expired"),
+
+  // Pay-after-acceptance offers: the buyer's time to pay ran out.
+  "orders.expire_unpaid": async (p) => expireUnpaidOfferOrder(p.orderId),
 
   // Catches missed webhooks: asks the provider for the truth and applies it as a synthetic event.
   "payments.reconcile": async () => {
@@ -104,6 +108,8 @@ export const handlers: Record<JobType, Handler> = {
   },
 
   "payouts.process": async () => {
+    // Without a payout API (Paylink) due payouts stay pending: staff transfer to the seller and mark them paid.
+    if (!payments.features.apiPayouts) return;
     const due = await tx(SYSTEM, (db) =>
       many(
         db,

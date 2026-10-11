@@ -8,13 +8,13 @@ import { audit } from "../lib/audit.js";
 import { sha256 } from "../lib/crypto.js";
 import { SYSTEM, many, one, tx, type Db } from "../lib/db.js";
 import { AppError, badRequest, conflict, forbidden, notFound } from "../lib/errors.js";
-import { NOTIFY, formatMoney, notify } from "../lib/i18n.js";
+import { NOTIFY, formatMoney, moneyVar, notify } from "../lib/i18n.js";
 import { enqueue } from "../lib/jobs.js";
 import { log } from "../lib/logger.js";
 import { getFees, platformFee } from "../lib/money.js";
 import { rateLimit } from "../lib/ratelimit.js";
 import { actorOf, idParam, localeOf, noStore, parse, requireUser } from "../http.js";
-import { acceptOffer, applyPaymentEvent, cancelCheckout, eligibleOffers, reserveStock } from "./commerce.js";
+import { acceptOffer, applyPaymentEvent, cancelCheckout, eligibleOffers, offerOrderPaymentUrl, payerOf, reserveStock, settleIfPaid } from "./commerce.js";
 import { CONDITIONS } from "./listing-rules.js";
 
 const cartSchema = z.object({
@@ -140,6 +140,8 @@ export async function marketRoutes(app: FastifyInstance) {
     if (prior) return prior;
 
     await rateLimit([{ key: `checkout:${u.id}:1h`, max: 30, windowSec: 3600 }], "Too many checkout attempts. Try again later.");
+    // Before anything is reserved: some providers can't take a payment without the payer's mobile.
+    const payer = await tx(SYSTEM, (db) => payerOf(db, u.id));
 
     // Phase 1: reserve stock and create the orders, atomically (as the platform, after the
     // buyer has been authenticated; orders span other users' listings).
@@ -202,6 +204,7 @@ export async function marketRoutes(app: FastifyInstance) {
         description: `Walashy order ${created.checkoutId.slice(0, 8)}`,
         returnUrl: `/checkout/${created.checkoutId}`,
         expiresAt: created.expiresAt,
+        customer: payer,
       });
       await tx(SYSTEM, (db) => db.query("UPDATE payments SET provider_ref = $2, checkout_url = $3 WHERE id = $1", [created.paymentId, session.ref, session.checkoutUrl]));
       return { checkoutId: created.checkoutId, status: "pending_payment", paymentUrl: session.checkoutUrl, totalCents: created.total, currency: created.currency, expiresAt: created.expiresAt };
@@ -216,6 +219,10 @@ export async function marketRoutes(app: FastifyInstance) {
     noStore(reply);
     const u = requireUser(req);
     const { id } = parse(idParam, req.params);
+    await settleOnReturn(
+      "SELECT p.provider_ref FROM checkouts c JOIN payments p ON p.id = c.payment_id WHERE c.id = $1 AND c.buyer_id = $2 AND c.status = 'pending_payment' AND p.status = 'created'",
+      [id, u.id],
+    );
     return tx(actorOf(req), async (db) => {
       const c = await one(db, "SELECT c.*, p.status AS payment_status, p.checkout_url FROM checkouts c JOIN payments p ON p.id = c.payment_id WHERE c.id = $1 AND c.buyer_id = $2", [id, u.id]);
       if (!c) throw notFound();
@@ -264,6 +271,10 @@ export async function marketRoutes(app: FastifyInstance) {
     );
     if (body.deliveryMode === "pickup" && !body.city) throw badRequest("Add the city where you can pick up.");
     await rateLimit([{ key: `offer:${u.id}:1h`, max: 20, windowSec: 3600 }], "Too many offers in a short time. Try again later.");
+    // Without a card hold (Paylink) the offer goes live unpaid and the buyer pays once a seller accepts,
+    // so check now that they'll be able to pay then.
+    const hold = payments.features.hold;
+    if (!hold) await tx(SYSTEM, (db) => payerOf(db, u.id));
     const created = await tx(SYSTEM, async (db) => {
       let productId = body.productId;
       if (body.listingId) {
@@ -276,6 +287,18 @@ export async function marketRoutes(app: FastifyInstance) {
       if (!product) throw notFound("Product not found.");
       const amount = body.unitPriceCents * body.quantity + (body.deliveryMode === "pickup" ? 0 : body.maxDeliveryFeeCents);
       const expiresAt = new Date(Date.now() + body.expiresInHours * 3_600_000);
+      if (!hold) {
+        const o = await one(
+          db,
+          `INSERT INTO offers (buyer_id, product_id, listing_id, min_condition, quantity, unit_price_cents, currency, delivery_mode, city, max_delivery_fee_cents, status, authorized_at, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'active', now(), $11) RETURNING id`,
+          [u.id, product.id, body.listingId ?? null, body.minCondition, body.quantity, body.unitPriceCents, config.CURRENCY, body.deliveryMode, body.city, body.maxDeliveryFeeCents, expiresAt],
+        );
+        await enqueue(db, "offers.match", { productId: product.id, offerId: o.id });
+        await enqueue(db, "offers.expire", { offerId: o.id }, { runAt: expiresAt });
+        await audit(db, { actorId: u.id, actorType: "user", action: "offer.created", targetType: "offer", targetId: o.id, details: { unitPriceCents: body.unitPriceCents, quantity: body.quantity, payLater: true }, ip: req.ip, requestId: req.id });
+        return { offerId: o.id, paymentId: null, amount, expiresAt, name: [product.brand, product.model].join(" ") };
+      }
       const pay = await one(
         db,
         `INSERT INTO payments (provider, payer_id, purpose, capture_method, amount_cents, currency) VALUES ($1, $2, 'offer', 'manual', $3, $4) RETURNING id`,
@@ -288,8 +311,9 @@ export async function marketRoutes(app: FastifyInstance) {
         [u.id, product.id, body.listingId ?? null, body.minCondition, body.quantity, body.unitPriceCents, config.CURRENCY, body.deliveryMode, body.city, body.maxDeliveryFeeCents, pay.id, expiresAt],
       );
       await audit(db, { actorId: u.id, actorType: "user", action: "offer.created", targetType: "offer", targetId: o.id, details: { unitPriceCents: body.unitPriceCents, quantity: body.quantity }, ip: req.ip, requestId: req.id });
-      return { offerId: o.id, paymentId: pay.id, amount, expiresAt, name: [product.brand, product.model].join(" ") };
+      return { offerId: o.id, paymentId: pay.id as string | null, amount, expiresAt, name: [product.brand, product.model].join(" ") };
     });
+    if (!created.paymentId) return { offerId: created.offerId, authorizeUrl: null, authorizeAmountCents: 0, payLater: true, currency: config.CURRENCY };
     try {
       const session = await payments.createCheckout({
         paymentId: created.paymentId,
@@ -413,6 +437,10 @@ export async function marketRoutes(app: FastifyInstance) {
     noStore(reply);
     const u = requireUser(req);
     const { id } = parse(idParam, req.params);
+    await settleOnReturn(
+      "SELECT p.provider_ref FROM orders o JOIN payments p ON p.id = o.payment_id WHERE o.id = $1 AND o.buyer_id = $2 AND o.status = 'pending_payment' AND p.status = 'created'",
+      [id, u.id],
+    );
     return tx(actorOf(req), async (db) => {
       const o = await one(db, "SELECT * FROM orders WHERE id = $1 AND (buyer_id = $2 OR seller_id = $2)", [id, u.id]);
       if (!o) throw notFound();
@@ -434,6 +462,15 @@ export async function marketRoutes(app: FastifyInstance) {
       const payout = role === "seller" ? await one(db, "SELECT status, amount_cents, available_at FROM payouts WHERE order_id = $1", [id]) : null;
       return { ...orderView({ ...o, other_name: other?.display_name, items }, role), conversationId: conv?.id ?? null, payout };
     });
+  });
+
+  // Accepted offer awaiting payment (providers without a card hold): the hosted payment page for it.
+  app.post("/api/orders/:id/pay", async (req, reply) => {
+    noStore(reply);
+    const u = requireUser(req);
+    const { id } = parse(idParam, req.params);
+    await rateLimit([{ key: `orderpay:${u.id}:10m`, max: 20, windowSec: 600 }]);
+    return { paymentUrl: await offerOrderPaymentUrl(id, u.id) };
   });
 
   app.post("/api/orders/:id/fulfil", async (req) => {
@@ -522,7 +559,7 @@ export async function marketRoutes(app: FastifyInstance) {
     if (provider !== payments.name) throw notFound();
     let event;
     try {
-      event = payments.verifyWebhook(req.rawBody ?? "", req.headers);
+      event = await payments.verifyWebhook(req.rawBody ?? "", req.headers);
     } catch (err) {
       log.warn({ err: (err as Error).message }, "rejected webhook");
       return reply.code(400).send({ error: { code: "bad_signature", message: "Invalid signature." } });
@@ -558,7 +595,21 @@ export async function completeOrder(db: Db, o: any) {
     [o.seller_id, o.id, o.seller_net_cents, o.currency, availableAt],
   );
   await enqueue(db, "payouts.process", {}, { runAt: availableAt });
-  await notify(db, o.seller_id, "order.completed", NOTIFY.completed, { amount: formatMoney(o.seller_net_cents, o.currency) }, `/orders/${o.id}`);
+  await notify(db, o.seller_id, "order.completed", NOTIFY.completed, { amount: moneyVar(o.seller_net_cents, o.currency) }, `/orders/${o.id}`);
+}
+
+/**
+ * Buyers land back on the checkout or order page straight from the payment page, often before the provider's
+ * webhook. If the payment is still open here, ask the provider (at most every few seconds per payment).
+ */
+const lastAsked = new Map<string, number>();
+async function settleOnReturn(sql: string, params: unknown[]) {
+  const row = await tx(SYSTEM, (db) => one(db, sql, params));
+  const ref = row?.provider_ref as string | undefined;
+  if (!ref || (lastAsked.get(ref) ?? 0) > Date.now() - 4000) return;
+  lastAsked.set(ref, Date.now());
+  if (lastAsked.size > 5000) lastAsked.clear();
+  await settleIfPaid(ref);
 }
 
 function orderView(o: any, role: "buyer" | "seller") {
@@ -583,6 +634,8 @@ function orderView(o: any, role: "buyer" | "seller") {
     shippedAt: o.shipped_at,
     completedAt: o.completed_at,
     reservationExpiresAt: o.status === "pending_payment" ? o.reservation_expires_at : null,
+    // An accepted offer the buyer pays for now (pay-after-acceptance), via POST /api/orders/:id/pay.
+    payable: role === "buyer" && o.status === "pending_payment" && !!o.offer_id && !!o.reservation_expires_at && new Date(o.reservation_expires_at) > new Date(),
     items: (o.items ?? []).map((i: any) => ({ ...i, coverUrl: i.coverId ? publicMediaUrl(i.coverId, "thumb") : null })),
   };
 }

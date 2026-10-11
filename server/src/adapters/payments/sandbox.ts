@@ -2,7 +2,7 @@ import { config } from "../../config.js";
 import { hmac, randomToken, safeEqual } from "../../lib/crypto.js";
 import { SYSTEM, tx, type Db } from "../../lib/db.js";
 import { log } from "../../lib/logger.js";
-import type { PaymentProvider, ProviderEvent, ProviderEventType, ProviderStatus } from "./types.js";
+import type { PaymentProvider, ProviderEvent, ProviderEventType, ProviderFeatures, ProviderStatus } from "./types.js";
 
 /**
  * SANDBOX payment provider — simulated, for local development and tests only.
@@ -136,6 +136,8 @@ export async function sandboxGetPayment(ref: string) {
 export class SandboxPaymentProvider implements PaymentProvider {
   readonly name = "sandbox";
   readonly isSandbox = true;
+  // Everything on by default; tests switch features off to exercise providers like Paylink.
+  readonly features: ProviderFeatures = { hold: true, apiRefunds: true, apiPayouts: true, payerMobile: false };
 
   async createCheckout(p: Parameters<PaymentProvider["createCheckout"]>[0]) {
     const ref = `sbx_${randomToken(12)}`;
