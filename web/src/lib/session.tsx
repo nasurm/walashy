@@ -6,13 +6,15 @@ export type Me = {
   id: string;
   displayName: string;
   city: string | null;
-  phone: string;
+  phone: string | null;
+  email: string | null;
   staffRole: "moderator" | "support" | "finance" | "admin" | null;
   mfaVerified: boolean;
   totpEnabled: boolean;
   sellerStatus: string;
   unreadNotifications: number;
   locale: "en" | "ar";
+  memberSince: string;
 };
 
 type Session = { me: Me | null; loading: boolean; refresh: () => Promise<Me | null> };

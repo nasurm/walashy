@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, Navigate, useSearchParams } from "react-router";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
@@ -14,9 +14,10 @@ const DURATIONS = [24, 72, 168];
 
 export function MakeOffer() {
   const { t, money } = useI18n();
-  const { currency: CURRENCY } = useAppConfig();
+  const { currency: CURRENCY, offerPayLater, offerPaymentHours } = useAppConfig();
   const { me, loading: sLoading } = useSession();
   const [params, setParams] = useSearchParams();
+  const nav = useNavigate();
   const listingId = params.get("listing");
   const productParam = params.get("product");
   const q = params.get("q");
@@ -45,7 +46,7 @@ export function MakeOffer() {
   const [city, setCity] = useState(me?.city ?? "");
   const [maxFee, setMaxFee] = useState<number | null>(1000);
   const [hours, setHours] = useState(72);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
 
   if (!sLoading && !me) return <Navigate to={`/signin?next=${encodeURIComponent("/offer/new?" + params.toString())}`} replace />;
   if (target.loading || choices.loading) return <Loading />;
@@ -110,9 +111,15 @@ export function MakeOffer() {
             {DURATIONS.map((h) => <button key={h} className="chip" aria-pressed={hours === h} onClick={() => setHours(h)}>{h < 48 ? t("offer.hours", { n: h }) : t("offer.days", { n: h / 24 })}</button>)}
           </div>
         </div>
-        {price ? <Notice>{t("offer.payment", { amount: money(authAmount, CURRENCY) })}</Notice> : null}
+        {price ? (
+          <Notice>
+            {offerPayLater
+              ? t("offer.paymentLater", { amount: money(authAmount, CURRENCY), hours: offerPaymentHours })
+              : t("offer.payment", { amount: money(authAmount, CURRENCY) })}
+          </Notice>
+        ) : null}
         <SandboxBanner />
-        {error && <Notice kind="bad">{error}</Notice>}
+        {error && <PaymentError error={error} />}
       </div>
       <div className="sticky-cta">
         <AsyncButton
@@ -121,16 +128,18 @@ export function MakeOffer() {
           onClick={async () => {
             setError(null);
             try {
-              const r = await api<{ authorizeUrl: string }>("/api/offers", {
+              const r = await api<{ offerId: string; authorizeUrl: string | null }>("/api/offers", {
                 body: {
                   ...(listingId ? { listingId } : { productId: p.id }),
                   minCondition: cond, quantity: qty, unitPriceCents: price, deliveryMode: mode, city: city.trim(),
                   maxDeliveryFeeCents: mode === "pickup" ? 0 : maxFee ?? 0, expiresInHours: hours,
                 },
               });
-              window.location.href = r.authorizeUrl; // hosted payment page (provider), then back to /offers
+              // With a card hold: the provider's page, then back to /offers. Without one: placed, pay on acceptance.
+              if (r.authorizeUrl) window.location.href = r.authorizeUrl;
+              else nav(`/offers?created=${r.offerId}`);
             } catch (e) {
-              setError((e as ApiError).message);
+              setError(e as ApiError);
             }
           }}
         >
@@ -161,7 +170,7 @@ export function MyOffers({ embedded = false }: { embedded?: boolean }) {
             <div key={o.id} className="card stack">
               <div className="row between">
                 <strong dir="auto">{o.product}</strong>
-                <span className="price num" style={{ color: "var(--offer)", fontSize: 18 }}>{money(o.unitPriceCents, o.currency)}</span>
+                <span className="price num" style={{ fontSize: 18 }}>{money(o.unitPriceCents, o.currency)}</span>
               </div>
               <div className="small muted">
                 {o.quantity} × · {t("cond.atLeast", { c: t(`cond.${o.minCondition}` as MessageKey) })} · {t("manage.expires", { d: relative(o.expiresAt) })}
@@ -178,6 +187,43 @@ export function MyOffers({ embedded = false }: { embedded?: boolean }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** A failed payment step; when the payment page needs a mobile number, a place to give one right here. */
+export function PaymentError({ error }: { error: ApiError }) {
+  if (error.code === "phone_required") return <PayMobileForm />;
+  return <Notice kind="bad">{error.message}</Notice>;
+}
+
+function PayMobileForm() {
+  const { t } = useI18n();
+  const [mobile, setMobile] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (saved) return <Notice kind="good">{t("pay.mobileSaved")}</Notice>;
+  return (
+    <div className="card stack">
+      <Field label={t("pay.mobileLabel")} hint={t("pay.mobileHint")}>
+        {(id, d) => <input id={id} className="input" type="tel" inputMode="tel" autoComplete="tel" dir="ltr" placeholder="05xxxxxxxx" value={mobile} onChange={(e) => setMobile(e.target.value)} aria-describedby={d} />}
+      </Field>
+      {error && <Notice kind="bad">{error}</Notice>}
+      <AsyncButton
+        className="btn primary"
+        disabled={mobile.trim().length < 9}
+        onClick={async () => {
+          setError(null);
+          try {
+            await api("/api/me/pay-mobile", { method: "PUT", body: { mobile } });
+            setSaved(true);
+          } catch (e) {
+            setError((e as ApiError).message);
+          }
+        }}
+      >
+        {t("common.save")}
+      </AsyncButton>
     </div>
   );
 }

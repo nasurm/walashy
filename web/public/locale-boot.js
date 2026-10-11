@@ -3,8 +3,8 @@
 (function () {
   var saved = null;
   try { saved = localStorage.getItem("walashy.locale"); } catch (e) {}
-  // Saudi market: Arabic unless the browser is set to English.
-  var lang = saved || ((navigator.language || "ar").toLowerCase().indexOf("en") === 0 ? "en" : "ar");
+  // Saudi market: Arabic by default. English only when the person has chosen it.
+  var lang = saved === "en" ? "en" : "ar";
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
 })();

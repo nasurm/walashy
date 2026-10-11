@@ -54,20 +54,28 @@ export function SellHub() {
 }
 
 export function SellNew() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { me, loading } = useSession();
   const nav = useNavigate();
-  const [category, setCategory] = useState<"phone" | "laptop">("phone");
+  // Staff open and close categories in the console; the choice only appears once there's more than one.
+  const { data: open } = useAsync(() => api<{ categories: { key: string; labelEn: string; labelAr: string }[] }>("/api/catalog/categories"), []);
+  const [picked, setPicked] = useState<string | null>(null);
+  const category = picked ?? open?.categories[0]?.key ?? "phone";
   const [mode, setMode] = useState<"ai" | "manual">("ai");
   if (!loading && !me) return <Navigate to="/signin?next=/sell/new" replace />;
   return (
     <div style={{ maxWidth: 560 }}>
       <PageHeader title={t("sell.new")} back="/sell" />
-      <h2 className="section-title">{t("sell.what")}</h2>
-      <div className="choice-grid">
-        <Choice selected={category === "phone"} onClick={() => setCategory("phone")} title={t("cat.phone")} />
-        <Choice selected={category === "laptop"} onClick={() => setCategory("laptop")} title={t("cat.laptop")} />
-      </div>
+      {open && open.categories.length > 1 && (
+        <>
+          <h2 className="section-title">{t("sell.what")}</h2>
+          <div className="stack" style={{ marginBottom: "var(--s6)" }}>
+            {open.categories.map((c) => (
+              <Choice key={c.key} selected={category === c.key} onClick={() => setPicked(c.key)} title={locale === "ar" ? c.labelAr : c.labelEn} />
+            ))}
+          </div>
+        </>
+      )}
       <h2 className="section-title">{t("sell.how")}</h2>
       <div className="stack">
         <Choice selected={mode === "ai"} onClick={() => setMode("ai")} icon={<IconScan />} title={t("sell.mode.ai")} hint={t("sell.mode.ai.hint")} />

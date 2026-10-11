@@ -11,6 +11,13 @@ export function maskPhone(e164: string): string {
   return e164.length > 4 ? "•".repeat(e164.length - 4) + e164.slice(-4) : "••••";
 }
 
+/** "nasser@example.com" → "n•••••@example.com" */
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf("@");
+  if (at < 1) return "••••";
+  return email[0] + "•".repeat(Math.max(at - 1, 2)) + email.slice(at);
+}
+
 export function redactText(s: string): string {
   return normalizeDigits(s).replace(LONG_DIGITS, "[redacted]").replace(PHONE, "[redacted]").replace(EMAIL, "[redacted]");
 }

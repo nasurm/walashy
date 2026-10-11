@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { anon, login, ownerQuery, randPhone, staff } from "./helpers.js";
 
@@ -76,6 +77,63 @@ describe("OTP sign-in", () => {
     const c = await login();
     const r = await c.req("PATCH", "/api/me", { displayName: "Hacked" }, { origin: "https://evil.example" });
     expect(r.status).toBe(403);
+  });
+});
+
+describe("e-mail sign-up and sign-in", () => {
+  const randEmail = () => `Test.${randomInt(0, 1e9)}@Example.com`;
+
+  async function emailLogin(email: string, call = anon()) {
+    const sent = await call("POST", "/api/auth/email/send", { email });
+    expect(sent.status).toBe(200);
+    const v = await call("POST", "/api/auth/email/verify", { challengeId: sent.json.challengeId, email, code: sent.json.devCode });
+    expect(v.status).toBe(200);
+    const cookie = String(v.headers["set-cookie"]).split(";")[0]!;
+    return (await call("GET", "/api/me", undefined, { cookie })).json.user;
+  }
+
+  it("registers a new account with an e-mail code, then signs the same account back in", async () => {
+    const email = randEmail();
+    const first = await emailLogin(email);
+    expect(first.email).toBe(email.toLowerCase());
+    expect(first.phone).toBeNull();
+    // Case and spaces don't create a second account.
+    const again = await emailLogin(`  ${email.toUpperCase()} `);
+    expect(again.id).toBe(first.id);
+  });
+
+  it("stores the e-mail encrypted and masks it in the response", async () => {
+    const email = randEmail();
+    const sent = await anon()("POST", "/api/auth/email/send", { email });
+    expect(sent.json.sentTo).not.toContain(email.split("@")[0]!.toLowerCase());
+    const me = await emailLogin(email);
+    const [row] = await ownerQuery("SELECT email_hash, email_enc FROM users WHERE id = $1", [me.id]);
+    expect(row.email_enc).not.toContain("example.com");
+    expect(row.email_hash).not.toContain("example.com");
+  });
+
+  it("rejects a wrong code and a code for another address", async () => {
+    const call = anon();
+    const email = randEmail();
+    const sent = await call("POST", "/api/auth/email/send", { email });
+    const wrong = sent.json.devCode === "000000" ? "111111" : "000000";
+    expect((await call("POST", "/api/auth/email/verify", { challengeId: sent.json.challengeId, email, code: wrong })).status).toBe(400);
+    expect((await call("POST", "/api/auth/email/verify", { challengeId: sent.json.challengeId, email: randEmail(), code: sent.json.devCode })).status).toBe(400);
+  });
+
+  it("makes the ADMIN_EMAIL account an admin", async () => {
+    const me = await emailLogin("admin.bootstrap@example.com");
+    expect(me.staffRole).toBe("admin");
+    expect((await emailLogin(randEmail())).staffRole).toBeNull();
+  });
+
+  it("limits code requests per address and validates the address in Arabic", async () => {
+    const email = randEmail();
+    for (let i = 0; i < 3; i++) expect((await anon()("POST", "/api/auth/email/send", { email })).status).toBe(200);
+    expect((await anon()("POST", "/api/auth/email/send", { email })).status).toBe(429);
+    const bad = await anon()("POST", "/api/auth/email/send", { email: "not-an-email" }, { "x-locale": "ar" });
+    expect(bad.status).toBe(400);
+    expect(bad.json.error.message).toBe("أدخل بريداً إلكترونياً صحيحاً.");
   });
 });
 

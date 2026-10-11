@@ -18,6 +18,9 @@ type I18n = {
   relative: (iso: string) => string;
 };
 
+/** The official Saudi Riyal sign (U+20C1, Unicode 17). Drawn by the bundled "Saudi Riyal" font. */
+export const RIYAL = "\u20c1";
+
 const Ctx = createContext<I18n | null>(null);
 
 let currentLocale: Locale = initialLocale();
@@ -64,7 +67,11 @@ export function I18nProvider({ children, onChange }: { children: ReactNode; onCh
       money: (cents, currency = "SAR") =>
         cents == null
           ? "—"
-          : "\u2068" + new Intl.NumberFormat(tag, { style: "currency", currency, maximumFractionDigits: cents % 100 === 0 ? 0 : 2 }).format(cents / 100) + "\u2069",
+          : currency === "SAR"
+            ? // SAMA rule: the riyal sign sits to the left of the number with a space. A left-to-right isolate
+              // keeps it on the left inside Arabic text too; the no-break space keeps sign and number together.
+              "\u2066" + RIYAL + "\u00a0" + new Intl.NumberFormat(tag, { maximumFractionDigits: cents % 100 === 0 ? 0 : 2, minimumFractionDigits: cents % 100 === 0 ? 0 : 2 }).format(cents / 100) + "\u2069"
+            : "\u2068" + new Intl.NumberFormat(tag, { style: "currency", currency, maximumFractionDigits: cents % 100 === 0 ? 0 : 2 }).format(cents / 100) + "\u2069",
       date: (iso, opts = { day: "numeric", month: "short", year: "numeric" }) => new Intl.DateTimeFormat(tag, opts).format(new Date(iso)),
       relative: (iso) => {
         const diff = (new Date(iso).getTime() - Date.now()) / 1000;

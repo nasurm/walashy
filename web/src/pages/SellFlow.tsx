@@ -3,10 +3,11 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-r
 import { api, ApiError, upload } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
+import { cityName } from "../lib/saudi";
 import { useSession } from "../lib/session";
 import { useAsync } from "../lib/useAsync";
 import { IconAlert, IconCamera, IconCheck, IconScan, IconStore, IconTruck, IconX } from "../ui/icons";
-import { AsyncButton, ErrorState, Field, Loading, MoneyInput, Notice, PageHeader, QtyStepper, SpecList, Switch, useToast } from "../ui/kit";
+import { AsyncButton, ErrorState, Grade, Field, Loading, MoneyInput, Notice, PageHeader, QtyStepper, SpecList, Switch, useToast } from "../ui/kit";
 
 type SpecEntry = { value: string; source: "ai" | "seller"; confidence?: "high" | "medium" | "low"; confirmed: boolean; note?: string };
 type Photo = { id: string; view: string; isBlurry: boolean; url: string; thumbUrl: string };
@@ -213,7 +214,7 @@ function SpecsStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => vo
         <label className="k" htmlFor={`spec-${k}`}>
           {t(`spec.${k}` as MessageKey)}
           {s?.source === "ai" && <span className="src" title={t("spec.fromAbout")} style={{ marginInlineStart: 6, verticalAlign: "middle" }}><IconScan size={14} /></span>}
-          {uncertain && <div className="tiny" style={{ color: "var(--offer)" }}>{s?.note ?? t("spec.check")}</div>}
+          {uncertain && <div className="tiny" style={{ color: "var(--ink-2)" }}>{s?.note ?? t("spec.check")}</div>}
         </label>
         <input
           id={`spec-${k}`}
@@ -277,9 +278,12 @@ function ConditionStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) =
       <div role="radiogroup" aria-label={t("cond.title")} className="stack">
         <h2 className="section-title" style={{ marginTop: 0 }}>{t("cond.title")}</h2>
         {CONDITIONS.map((c) => (
-          <button key={c} type="button" role="radio" aria-checked={condition === c} className="choice" onClick={() => setCondition(c)}>
-            <strong>{t(`cond.${c}`)}</strong>
-            <span>{t(`cond.${c}.hint`)}</span>
+          <button key={c} type="button" role="radio" aria-checked={condition === c} className="choice" onClick={() => setCondition(c)} style={{ flexDirection: "row", alignItems: "center", gap: "var(--s3)" }}>
+            <Grade c={c} />
+            <span style={{ display: "grid", gap: 2, color: "inherit" }}>
+              <strong>{t(`cond.${c}`)}</strong>
+              <span>{t(`cond.${c}.hint`)}</span>
+            </span>
           </button>
         ))}
       </div>
@@ -426,11 +430,11 @@ function PhotosStep({ draft, reload, onNext }: { draft: Draft; reload: () => Pro
 
 // ---------------------------------------------------------------------------
 function PriceStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => void }) {
-  const { t, money } = useI18n();
+  const { t, money, locale } = useI18n();
   const { me } = useSession();
   const [price, setPrice] = useState<number | null>(draft.priceCents);
   const [qty, setQty] = useState(draft.quantityTotal || 1);
-  const [city, setCity] = useState(draft.city || me?.city || "");
+  const [city, setCity] = useState(draft.city || cityName(me?.city, locale));
   const [pickup, setPickup] = useState(draft.pickupAvailable);
   const [delivery, setDelivery] = useState(draft.deliveryAvailable);
   const [fee, setFee] = useState<number | null>(draft.deliveryFeeCents);

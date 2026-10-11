@@ -40,6 +40,17 @@ export const NOTIFY = {
     title: { en: "Your offer was accepted", ar: "تم قبول عرضك" },
     body: { en: "{title} for {amount} each. We're completing the payment now.", ar: "{title} بسعر {amount} للقطعة. نكمل عملية الدفع الآن." },
   },
+  offerAcceptedPay: {
+    title: { en: "Your offer was accepted: pay to confirm", ar: "تم قبول عرضك: ادفع لتأكيده" },
+    body: {
+      en: "{title} for {amount} each. It's held for you for {hours} hours; pay before then to get it.",
+      ar: "{title} بسعر {amount} للقطعة. محجوز لك {hours} ساعة؛ ادفع قبل انتهائها لتحصل عليه.",
+    },
+  },
+  offerPaymentLapsed: {
+    title: { en: "Offer not paid in time", ar: "لم يُدفع العرض في الوقت المحدد" },
+    body: { en: "The hold on {title} ended without payment, so it's back on sale. Nothing was charged.", ar: "انتهى حجز {title} دون دفع، فعاد للبيع. لم يُخصم أي مبلغ." },
+  },
   offerAutoAccepted: {
     title: { en: "Sold automatically", ar: "تم البيع تلقائياً" },
     body: { en: "Your rule accepted an offer of {amount} each for {title}.", ar: "قبلت قاعدتك عرضاً بسعر {amount} للقطعة لـ {title}." },
@@ -66,7 +77,16 @@ export const NOTIFY = {
   },
 } satisfies Record<string, Record<string, Template>>;
 
-const fill = (s: string, vars: Record<string, string | number>) => s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")).trim();
+/** An amount inside a notification. Formatted per copy: the riyal sign in the app, a text code in SMS. */
+export type MoneyVar = { cents: number; currency: string };
+export const moneyVar = (cents: number, currency: string): MoneyVar => ({ cents, currency });
+type Vars = Record<string, string | number | MoneyVar>;
+
+const fill = (s: string, vars: Vars, locale: Locale, where: "app" | "text") =>
+  s.replace(/\{(\w+)\}/g, (_, k) => {
+    const v = vars[k];
+    return v == null ? "" : typeof v === "object" ? formatMoney(v.cents, v.currency, locale, where) : String(v);
+  }).trim();
 
 // Only events a person must act on soon also go out by SMS; everything else stays in-app.
 const SMS_TYPES = new Set(["order.paid", "offer.auto_accepted", "offer.accepted"]);
@@ -77,36 +97,51 @@ export async function notify(
   userId: string,
   type: string,
   tpl: { title: Template; body?: Template },
-  vars: Record<string, string | number>,
+  vars: Vars,
   link: string | null,
 ) {
   await db.query("SELECT app_notify_i18n($1, $2, $3, $4, $5, $6, $7)", [
     userId,
     type,
-    fill(tpl.title.en, vars),
-    tpl.body ? fill(tpl.body.en, vars) : "",
-    fill(tpl.title.ar, vars),
-    tpl.body ? fill(tpl.body.ar, vars) : "",
+    fill(tpl.title.en, vars, "en", "app"),
+    tpl.body ? fill(tpl.body.en, vars, "en", "app") : "",
+    fill(tpl.title.ar, vars, "ar", "app"),
+    tpl.body ? fill(tpl.body.ar, vars, "ar", "app") : "",
     link,
   ]);
   if (SMS_TYPES.has(type)) {
     await enqueue(db, "notify.sms", {
       userId,
-      en: `Walashy: ${fill(tpl.title.en, vars)}`,
-      ar: `Walashy: ${fill(tpl.title.ar, vars)}`,
+      en: `Walashy: ${fill(tpl.title.en, vars, "en", "text")}`,
+      ar: `Walashy: ${fill(tpl.title.ar, vars, "ar", "text")}`,
     });
   }
 }
 
-export function formatMoney(cents: number, currency: string, locale: Locale = "en") {
-  return new Intl.NumberFormat(locale === "ar" ? "ar-SA-u-nu-latn" : "en", { style: "currency", currency }).format(cents / 100);
+/**
+ * Formats an amount. In the app ("app") Saudi riyals use the official riyal sign (U+20C1), which the web app's
+ * bundled font draws, to the left of the number as SAMA requires. In SMS, e-mail and server-rendered pages
+ * ("text") the sign may not render, so the text forms "SAR 1,599" / "1,599 ر.س" are used instead.
+ */
+export function formatMoney(cents: number, currency: string, locale: Locale = "en", where: "app" | "text" = "text") {
+  const whole = cents % 100 === 0;
+  const tag = locale === "ar" ? "ar-SA-u-nu-latn" : "en";
+  if (currency !== "SAR") return new Intl.NumberFormat(tag, { style: "currency", currency, maximumFractionDigits: whole ? 0 : 2 }).format(cents / 100);
+  const n = new Intl.NumberFormat("en", { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 }).format(cents / 100);
+  if (where === "app") return `\u2066\u20c1\u00a0${n}\u2069`;
+  return locale === "ar" ? `${n} ر.س` : `SAR ${n}`;
 }
 
 // --- API error messages (English source → Arabic) ---
 const AR: Record<string, string> = {
   "Sign in to continue.": "سجّل الدخول للمتابعة.",
+  "The start of the range must be before its end.": "يجب أن تكون بداية الفترة قبل نهايتها.",
+  "Choose a range of three years or less.": "اختر فترة لا تزيد على ثلاث سنوات.",
   "You don't have access to this.": "لا تملك صلاحية الوصول إلى هذا.",
   "Not found.": "غير موجود.",
+  "Phones can't be listed right now.": "لا يمكن عرض الجوالات للبيع حالياً.",
+  "Laptops can't be listed right now.": "لا يمكن عرض اللابتوبات للبيع حالياً.",
+  "Categories can be renamed, reordered, shown or hidden.": "يمكن إعادة تسمية الفئات وترتيبها وإظهارها أو إخفاؤها فقط.",
   "Too many attempts. Try again later.": "محاولات كثيرة. حاول لاحقاً.",
   "Enter a valid mobile number, including the country code.": "أدخل رقم جوال صحيحاً مع رمز الدولة.",
   "Too many codes requested. Wait a few minutes and try again.": "طلبت رموزاً كثيرة. انتظر بضع دقائق ثم حاول مجدداً.",
@@ -115,6 +150,28 @@ const AR: Record<string, string> = {
   "This code has expired or was tried too many times. Request a new code.": "انتهت صلاحية هذا الرمز أو جُرّب مرات كثيرة. اطلب رمزاً جديداً.",
   "That code isn't right. Check the text message and try again.": "الرمز غير صحيح. تحقق من الرسالة وحاول مجدداً.",
   "This code was already used. Request a new code.": "استُخدم هذا الرمز من قبل. اطلب رمزاً جديداً.",
+  "Enter a valid e-mail address.": "أدخل بريداً إلكترونياً صحيحاً.",
+  "Enter the code from the e-mail.": "أدخل الرمز الموجود في البريد الإلكتروني.",
+  "That code isn't right. Check the e-mail and try again.": "الرمز غير صحيح. تحقق من البريد الإلكتروني وحاول مجدداً.",
+  "We couldn't send the e-mail right now. Try again in a minute.": "تعذّر إرسال البريد الإلكتروني الآن. حاول مجدداً بعد دقيقة.",
+  "Use a name of 2 to 40 characters.": "استخدم اسماً من 2 إلى 40 حرفاً.",
+  "Leave contact details out of your name. Buyers and sellers talk in Walashy chat.": "لا تضع بيانات تواصل في اسمك. يتواصل البائعون والمشترون عبر محادثة Walashy.",
+  "Choose your city from the list.": "اختر مدينتك من القائمة.",
+  "Enter the recipient's first and last name.": "أدخل الاسم الأول واسم العائلة للمستلم.",
+  "Enter the district (neighbourhood).": "أدخل اسم الحي.",
+  "Enter the street name.": "أدخل اسم الشارع.",
+  "The building number has 4 digits. It's on the blue plate on the building.": "رقم المبنى من 4 أرقام، وتجده على اللوحة الزرقاء على المبنى.",
+  "The postal code has 5 digits.": "الرمز البريدي من 5 أرقام.",
+  "The additional number has 4 digits.": "الرقم الإضافي من 4 أرقام.",
+  "The short address is 4 letters and 4 numbers, like RRRD2929.": "العنوان المختصر 4 أحرف و4 أرقام، مثل RRRD2929.",
+  "Leave phone numbers and e-mail addresses out of the address.": "لا تضع أرقام جوال أو بريداً إلكترونياً في العنوان.",
+  "Enter the account holder's full name, as the bank has it.": "أدخل الاسم الكامل لصاحب الحساب كما هو مسجّل في البنك.",
+  "A Saudi IBAN starts with SA and has 24 characters.": "يبدأ الآيبان السعودي بـ SA ويتكوّن من 24 خانة.",
+  "This IBAN doesn't add up. Check each digit against your bank app.": "هذا الآيبان غير صحيح. طابِق كل رقم مع تطبيق بنكك.",
+  "This e-mail is already linked to another Walashy account.": "هذا البريد مرتبط بحساب آخر في Walashy.",
+  "This e-mail is already on your account.": "هذا البريد مضاف إلى حسابك مسبقاً.",
+  "This number is already linked to another Walashy account.": "هذا الرقم مرتبط بحساب آخر في Walashy.",
+  "This number is already on your account.": "هذا الرقم مضاف إلى حسابك مسبقاً.",
   "This account is suspended. Contact support.": "هذا الحساب موقوف. تواصل مع الدعم.",
   "Your authenticator is already set up.": "تطبيق المصادقة مُعدّ مسبقاً.",
   "Enter the 6-digit code.": "أدخل الرمز المكوّن من 6 أرقام.",
@@ -190,6 +247,16 @@ const AR: Record<string, string> = {
   "You can't make an offer on your own listing.": "لا يمكنك تقديم عرض على إعلانك.",
   "Product not found.": "المنتج غير موجود.",
   "Payments are unavailable right now. Your offer wasn't placed.": "الدفع غير متاح حالياً. لم يُقدَّم عرضك.",
+  "Add a mobile number for the payment page, then try again.": "أضف رقم جوال لصفحة الدفع ثم حاول مرة أخرى.",
+  "Signing in with a phone number isn't available right now. Use your e-mail instead.": "تسجيل الدخول برقم الجوال غير متاح حالياً. استخدم بريدك الإلكتروني.",
+  "The payment page is being prepared. Try again in a moment.": "نجهّز صفحة الدفع. حاول بعد لحظات.",
+  "This order can't be paid anymore.": "لم يعد بالإمكان دفع هذا الطلب.",
+  "This picture is too narrow for a banner. Use one at least 800 pixels wide (1600×500 is ideal).": "الصورة ضيقة على البانر. استخدم صورة لا يقل عرضها عن ٨٠٠ بكسل (المثالي ١٦٠٠×٥٠٠).",
+  "Refunds are settled by the payment provider automatically.": "تُسوّى المبالغ المستردة تلقائياً عبر مزوّد الدفع.",
+  "This refund is already settled.": "تمت تسوية هذا الاسترداد مسبقاً.",
+  "This seller hasn't added bank details yet. Ask them to add an IBAN in their account.": "لم يُضف هذا البائع بياناته البنكية بعد. اطلب منه إضافة رقم الآيبان في حسابه.",
+  "Payouts are sent by the payment provider automatically.": "تُرسَل المستحقات تلقائياً عبر مزوّد الدفع.",
+  "Only pending payouts for completed orders can be marked paid.": "يمكن تأكيد تحويل المستحقات المعلّقة للطلبات المكتملة فقط.",
   "This offer can't be withdrawn now.": "لا يمكن سحب هذا العرض الآن.",
   "Confirm the sale to continue.": "أكّد البيع للمتابعة.",
   "Only paid orders can be marked as sent or ready.": "يمكن تحديد الطلبات المدفوعة فقط كمُرسلة أو جاهزة.",

@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useCart } from "../lib/cart";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
 import { useSession } from "../lib/session";
 import { useAsync } from "../lib/useAsync";
 import { IconChat, IconNext, IconShield } from "../ui/icons";
-import { AsyncButton, ConfirmDialog, Empty, ErrorState, Field, Loading, Notice, PageHeader, useToast } from "../ui/kit";
-import { MyOffers } from "./Offers";
+import { AsyncButton, ConfirmDialog, Empty, ErrorState, Field, Loading, Notice, PageHeader, SandboxBanner, useToast } from "../ui/kit";
+import { MyOffers, PaymentError } from "./Offers";
 
 type Item = { id: string; listingId: string; title: string; quantity: number; unitPriceCents: number; coverUrl: string | null; review?: { rating: number; body: string } | null };
 type Order = {
@@ -16,6 +16,8 @@ type Order = {
   platformFeeCents?: number; sellerNetCents?: number; currency: string; trackingNote: string | null; deliveryAddress: string | null; fromOffer: boolean;
   createdAt: string; paidAt: string | null; shippedAt: string | null; completedAt: string | null; items: Item[];
   conversationId?: string | null; payout?: { status: string; amount_cents: number; available_at: string } | null;
+  /** An accepted offer the buyer pays for now, before reservationExpiresAt. */
+  payable?: boolean; reservationExpiresAt?: string | null;
 };
 
 const statusTone = (s: string) => (s === "completed" ? "good" : s === "cancelled" || s === "refunded" ? "bad" : s === "disputed" ? "offer" : "");
@@ -140,6 +142,10 @@ export function OrderDetail() {
       </section>
 
       <div className="stack" style={{ marginTop: "var(--s4)" }}>
+        {o.payable && <PayBox order={o} />}
+        {o.role === "seller" && o.status === "pending_payment" && o.fromOffer && o.reservationExpiresAt && (
+          <Notice>{t("order.awaitingBuyer", { d: date(o.reservationExpiresAt, { weekday: "short", hour: "numeric", minute: "2-digit" }) })}</Notice>
+        )}
         {o.role === "seller" && o.status === "paid" && (
           <section className="card stack">
             <Field label={t("order.trackingNote")} optional>
@@ -197,6 +203,36 @@ export function OrderDetail() {
   );
 }
 
+/** Accepted offer, paid now: the phone is held for the buyer until the deadline. */
+function PayBox({ order }: { order: Order }) {
+  const { t, money, date } = useI18n();
+  const [error, setError] = useState<ApiError | null>(null);
+  return (
+    <section className="card stack">
+      <strong>{t("order.payTitle")}</strong>
+      <div className="small muted">
+        {t("order.payBy", { d: date(order.reservationExpiresAt!, { weekday: "long", hour: "numeric", minute: "2-digit" }) })}
+      </div>
+      {error && <PaymentError error={error} />}
+      <AsyncButton
+        className="btn primary block"
+        onClick={async () => {
+          setError(null);
+          try {
+            const r = await api<{ paymentUrl: string }>(`/api/orders/${order.id}/pay`, { body: {} });
+            window.location.href = r.paymentUrl;
+          } catch (e) {
+            setError(e as ApiError);
+          }
+        }}
+      >
+        {t("order.payNow", { amount: money(order.totalCents, order.currency) })}
+      </AsyncButton>
+      <SandboxBanner />
+    </section>
+  );
+}
+
 function ReviewBox({ orderId, item, onDone }: { orderId: string; item: Item; onDone: () => void }) {
   const { t } = useI18n();
   const [rating, setRating] = useState(0);
@@ -207,7 +243,7 @@ function ReviewBox({ orderId, item, onDone }: { orderId: string; item: Item; onD
       <div className="row" role="radiogroup" aria-label={t("order.review")}>
         <span className="small">{t("order.review")}</span>
         {[1, 2, 3, 4, 5].map((n) => (
-          <button key={n} role="radio" aria-checked={rating === n} aria-label={`${n}`} className="icon-btn" style={{ width: 36, height: 36, color: n <= rating ? "var(--offer)" : "var(--line)", fontSize: 22 }} onClick={() => setRating(n)}>★</button>
+          <button key={n} role="radio" aria-checked={rating === n} aria-label={`${n}`} className="icon-btn" style={{ width: 36, height: 36, color: n <= rating ? "var(--ink)" : "var(--control)", fontSize: 22 }} onClick={() => setRating(n)}>★</button>
         ))}
       </div>
       {rating > 0 && (

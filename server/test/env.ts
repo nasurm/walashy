@@ -9,3 +9,5 @@ process.env.SERVE_WEB = "false";
 process.env.CHECKOUT_RESERVATION_MINUTES = "15";
 process.env.ADMIN_PHONE = "+15550009999";
 process.env.LOG_LEVEL = "silent";
+process.env.EMAIL_PROVIDER = "log"; // never send real e-mail from tests
+process.env.ADMIN_EMAIL = "Admin.Bootstrap@Example.com";

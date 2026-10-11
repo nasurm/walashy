@@ -1,7 +1,7 @@
 # Local stack.
 #   Development:  docker compose up -d db        (API/worker/web run on the host with `npm run dev`)
 #   Full app:     docker compose --profile app up -d --build
-#   Public URL:   docker compose --profile app --profile tunnel up -d --build   (needs NGROK_* in .env)
+#   Public URL:   docker compose --profile app --profile tunnel up -d --build   (walashy.com; needs CLOUDFLARE_TUNNEL_TOKEN in .env)
 name: walashy
 
 x-app-env: &app-env
@@ -70,9 +70,22 @@ services:
       api: { condition: service_healthy }
     restart: unless-stopped
 
-  # Public HTTPS URL through ngrok (TLS terminates at ngrok; the app sees one trusted proxy hop).
+  # Public HTTPS on walashy.com through a Cloudflare Tunnel: no open ports; TLS terminates at Cloudflare and the
+  # app sees one trusted proxy hop. Hostnames (walashy.com, www → http://api:8080) are set in the Cloudflare dashboard.
   tunnel:
     profiles: ["tunnel"]
+    image: cloudflare/cloudflared:2025.10.0
+    # HTTP/2 over TCP 443: QUIC (UDP 7844) is blocked on many home and mobile networks.
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  # The previous ngrok address, kept as a fallback: docker compose --profile app --profile ngrok up -d
+  ngrok:
+    profiles: ["ngrok"]
     image: ngrok/ngrok:3
     command: ["http", "--url=${NGROK_DOMAIN}", "api:8080"]
     environment:

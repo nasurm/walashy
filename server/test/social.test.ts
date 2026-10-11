@@ -34,6 +34,37 @@ describe("search", () => {
     }
   });
 
+  it("filters by brand and keeps sellers' unknown brands out of the tabs until staff show them", async () => {
+    const seller = await login();
+    const tag = `b${Date.now().toString(36)}`;
+    await createPublishedListing(seller, { brand: "Apple", model: `iPhone 15 ${tag}`, quantity: 1 });
+    await createPublishedListing(seller, { brand: `Brand${tag}`, model: `Phone ${tag}`, quantity: 1 });
+    const r = (await anon()("GET", `/api/catalog/search?q=${tag}&brand=Brand${tag}`)).json;
+    expect(r.results.map((x: any) => x.brand)).toEqual([`Brand${tag}`]);
+    expect(r.facets.brands.some((b: any) => b.brand === `Brand${tag}`)).toBe(false);
+    expect(r.facets.storages[0]).toMatchObject({ gb: 128 });
+  });
+
+  it("narrows a brand by series and version, following the catalog's grouping", async () => {
+    const seller = await login();
+    const tag = `M${Date.now().toString(36)}`;
+    for (const model of [`${tag} 16`, `${tag} 16 Pro`, `${tag} 16 Pro Max`, `${tag} 15 Pro Max`])
+      await createPublishedListing(seller, { brand: "Apple", model, quantity: 1 });
+    const search = async (qs: string) => (await anon()("GET", `/api/catalog/search?q=${tag}&brand=Apple${qs}`)).json;
+
+    const series = await search(`&series=${encodeURIComponent(`${tag} 16`)}`);
+    expect(series.results.map((r: any) => r.model).sort()).toEqual([`${tag} 16`, `${tag} 16 Pro`, `${tag} 16 Pro Max`]);
+
+    const version = await search(`&series=${encodeURIComponent(`${tag} 16`)}&model=${encodeURIComponent(`${tag} 16 Pro Max`)}`);
+    expect(version.results.map((r: any) => r.model)).toEqual([`${tag} 16 Pro Max`]);
+  });
+
+  it("says laptops are coming soon instead of showing phones for a laptop search", async () => {
+    const r = (await anon()("GET", `/api/catalog/search?q=${encodeURIComponent("لابتوب")}`)).json;
+    expect(r.notice).toBe("laptops_soon");
+    expect(r.results).toHaveLength(0);
+  });
+
   it("keeps private endpoints out of shared caches", async () => {
     const u = await login();
     const r = await u.req("GET", "/api/orders");

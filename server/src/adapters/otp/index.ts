@@ -1,5 +1,6 @@
 import { config } from "../../config.js";
 import { hmac, randomDigits, safeEqual } from "../../lib/crypto.js";
+import { AppError } from "../../lib/errors.js";
 import { log } from "../../lib/logger.js";
 import { maskPhone } from "../../lib/redact.js";
 
@@ -55,4 +56,16 @@ class TwilioVerifyProvider implements OtpProvider {
   }
 }
 
-export const otpProvider: OtpProvider = config.OTP_PROVIDER === "twilio" ? new TwilioVerifyProvider() : new DevOtpProvider();
+/** Phone codes switched off (no SMS provider yet): people sign in with e-mail. */
+class OffOtpProvider implements OtpProvider {
+  readonly name = "off";
+  async send(): Promise<OtpSendResult> {
+    throw new AppError(503, "phone_signin_off", "Signing in with a phone number isn't available right now. Use your e-mail instead.");
+  }
+  async verify() {
+    return false;
+  }
+}
+
+export const otpProvider: OtpProvider =
+  config.OTP_PROVIDER === "twilio" ? new TwilioVerifyProvider() : config.OTP_PROVIDER === "off" ? new OffOtpProvider() : new DevOtpProvider();

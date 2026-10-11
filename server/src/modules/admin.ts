@@ -5,15 +5,31 @@ import { redeliverPending, sandboxCloseDispute, sandboxOpenDispute } from "../ad
 import { config } from "../config.js";
 import { audit } from "../lib/audit.js";
 import { invalidateCatalog } from "../lib/cache.js";
-import { lookupHash } from "../lib/crypto.js";
+import { decrypt, lookupHash } from "../lib/crypto.js";
 import { SYSTEM, many, one, pool, tx } from "../lib/db.js";
 import { badRequest, conflict, notFound } from "../lib/errors.js";
 import { NOTIFY, notify } from "../lib/i18n.js";
 import { normalizePhone } from "../lib/phone.js";
 import { actorOf, idParam, noStore, parse, requireStaff, type StaffRole } from "../http.js";
+import { coverUrl } from "./admin-insights.js";
+import { applyPaymentEvent, requestRefund } from "./commerce.js";
 
 const FINANCE: StaffRole[] = ["finance", "admin"];
 const MODERATION: StaffRole[] = ["moderator", "admin"];
+
+/** A refund staff made in the provider's dashboard, settled exactly as a refund webhook would settle it. */
+async function settleManualRefund(refundId: string, reference: string) {
+  const r = await tx(SYSTEM, (db) =>
+    one(db, "SELECT r.amount_cents, p.provider_ref FROM refunds r JOIN payments p ON p.id = r.payment_id WHERE r.id = $1 AND r.status = 'pending'", [refundId]),
+  );
+  if (!r) throw conflict("This refund is already settled.");
+  await applyPaymentEvent({
+    id: `manual-refund:${refundId}`,
+    type: "refund.succeeded",
+    created: Math.floor(Date.now() / 1000),
+    data: { ref: r.provider_ref, refund_id: refundId, refund_ref: reference, amount_cents: r.amount_cents },
+  });
+}
 
 function staffAudit(req: FastifyRequest, action: string, targetType: string, targetId: string, details: Record<string, unknown> = {}) {
   return { actorId: req.user!.id, actorType: "staff" as const, action, targetType, targetId, details: { ...details, role: req.user!.staffRole }, ip: req.ip, requestId: req.id };
@@ -39,9 +55,18 @@ export async function adminRoutes(app: FastifyInstance) {
           (SELECT coalesce(sum(subtotal_cents + delivery_fee_cents), 0)::bigint FROM orders WHERE paid_at > now() - interval '7 days')::bigint AS gmv_7d_cents,
           (SELECT coalesce(sum(platform_fee_cents), 0)::bigint FROM orders WHERE paid_at > now() - interval '7 days' AND status NOT IN ('refunded', 'cancelled'))::bigint AS fees_7d_cents,
           (SELECT count(*) FROM disputes WHERE status = 'open')::int AS open_disputes,
-          (SELECT count(*) FROM payouts WHERE status IN ('pending', 'on_hold'))::int AS pending_payouts`,
+          (SELECT count(*) FROM payouts WHERE status IN ('pending', 'on_hold'))::int AS pending_payouts,
+          ((SELECT count(*) FROM catalog_brands WHERE needs_review) + (SELECT count(*) FROM catalog_series WHERE needs_review)
+            + (SELECT count(*) FROM catalog_models WHERE needs_review))::int AS catalog_review`,
       );
-      return { counts: c, currency: config.CURRENCY, health: await health(), sandbox: payments.isSandbox };
+      return {
+        counts: c,
+        currency: config.CURRENCY,
+        health: await health(),
+        sandbox: payments.isSandbox,
+        // Providers without refund/payout APIs (Paylink): staff record what they did in the provider's dashboard or bank.
+        money: { provider: payments.name, manualRefunds: !payments.features.apiRefunds, manualPayouts: !payments.features.apiPayouts },
+      };
     });
   });
 
@@ -65,16 +90,19 @@ export async function adminRoutes(app: FastifyInstance) {
       }
       const rows = await many(
         db,
-        `SELECT id, display_name, phone_last4, city, staff_role, seller_status, status, totp_enabled, locale, created_at,
+        `SELECT count(*) OVER()::int AS total_rows, id, display_name, phone_last4, email_hash IS NOT NULL AS has_email, city, staff_role, seller_status, status, totp_enabled, locale, created_at,
            (SELECT count(*) FROM listings l WHERE l.seller_id = u.id AND l.status = 'active')::int AS active_listings,
+           (SELECT count(*) FROM orders o WHERE o.seller_id = u.id AND o.status NOT IN ('cancelled', 'pending_payment'))::int AS sales,
+           (SELECT count(*) FROM orders o WHERE o.buyer_id = u.id AND o.status NOT IN ('cancelled', 'pending_payment'))::int AS purchases,
+           (SELECT round(avg(rating)::numeric, 1)::float FROM reviews rv WHERE rv.seller_id = u.id AND rv.hidden_at IS NULL) AS rating,
            (SELECT count(*) FROM reports r WHERE r.target_type = 'user' AND r.target_id = u.id)::int AS reports
          FROM users u
          WHERE ($1::text IS NULL OR display_name ILIKE '%' || $1 || '%' OR phone_last4 = $1 OR phone_hash = $2)
            AND ($3::text IS NULL OR seller_status = $3)
-         ORDER BY created_at DESC LIMIT 100`,
+         ORDER BY created_at DESC LIMIT 1000`,
         [q ?? null, phoneHash, sellerStatus ?? null],
       );
-      return { users: rows };
+      return { users: rows, total: rows[0]?.total_rows ?? 0 };
     });
   });
 
@@ -114,16 +142,19 @@ export async function adminRoutes(app: FastifyInstance) {
     const rows = await tx(actorOf(req), (db) =>
       many(
         db,
-        `SELECT l.id, l.title, l.status, l.category, l.price_cents, l.currency, l.quantity_available, l.quantity_total, l.listing_mode,
-           l.moderation_note, l.created_at, u.display_name AS seller_name, u.id AS seller_id, u.seller_status,
-           (SELECT count(*) FROM reports r WHERE r.target_type = 'listing' AND r.target_id = l.id AND r.status = 'open')::int AS open_reports
+        `SELECT count(*) OVER()::int AS total_rows, l.id, l.title, l.status, l.category, l.brand, l.model, l.condition, l.city, l.price_cents, l.currency, l.quantity_available, l.quantity_total,
+           l.listing_mode, l.delivery_available, l.moderation_note, l.created_at, l.published_at, u.display_name AS seller_name, u.id AS seller_id, u.seller_status,
+           (SELECT m.id FROM media m WHERE m.listing_id = l.id AND m.kind = 'photo' ORDER BY m.position LIMIT 1) AS cover_id,
+           (SELECT count(*) FROM reports r WHERE r.target_type = 'listing' AND r.target_id = l.id AND r.status = 'open')::int AS open_reports,
+           (SELECT count(*) FROM favorites f WHERE f.listing_id = l.id)::int AS saves,
+           (SELECT coalesce(sum(i.quantity), 0) FROM order_items i JOIN orders o ON o.id = i.order_id WHERE i.listing_id = l.id AND o.status NOT IN ('cancelled', 'pending_payment'))::int AS sold
          FROM listings l JOIN users u ON u.id = l.seller_id
          WHERE ($1::text IS NULL OR l.status = $1) AND ($2::text IS NULL OR l.title ILIKE '%' || $2 || '%')
-         ORDER BY l.created_at DESC LIMIT 200`,
+         ORDER BY l.created_at DESC LIMIT 1000`,
         [status ?? null, q ?? null],
       ),
     );
-    return { listings: rows };
+    return { listings: rows.map(({ cover_id, ...r }) => ({ ...r, cover_url: coverUrl(cover_id) })), total: rows[0]?.total_rows ?? 0 };
   });
 
   app.post("/api/admin/listings/:id/moderate", async (req) => {
@@ -201,12 +232,12 @@ export async function adminRoutes(app: FastifyInstance) {
     const rows = await tx(actorOf(req), (db) =>
       many(
         db,
-        `SELECT o.id, o.status, o.quantity, o.unit_price_cents, o.currency, o.min_condition, o.delivery_mode, o.city, o.expires_at, o.created_at,
+        `SELECT count(*) OVER()::int AS total_rows, o.id, o.status, o.quantity, o.unit_price_cents, o.currency, o.min_condition, o.delivery_mode, o.city, o.expires_at, o.created_at,
            o.accepted_by, p.brand || ' ' || p.model AS product, u.display_name AS buyer_name
-         FROM offers o JOIN products p ON p.id = o.product_id JOIN users u ON u.id = o.buyer_id ORDER BY o.created_at DESC LIMIT 200`,
+         FROM offers o JOIN products p ON p.id = o.product_id JOIN users u ON u.id = o.buyer_id ORDER BY o.created_at DESC LIMIT 1000`,
       ),
     );
-    return { offers: rows };
+    return { offers: rows, total: rows[0]?.total_rows ?? 0 };
   });
 
   app.get("/api/admin/orders", async (req) => {
@@ -215,21 +246,22 @@ export async function adminRoutes(app: FastifyInstance) {
     const rows = await tx(actorOf(req), (db) =>
       many(
         db,
-        `SELECT o.id, o.status, o.fulfillment, o.subtotal_cents, o.delivery_fee_cents, o.platform_fee_cents, o.seller_net_cents, o.currency,
+        `SELECT count(*) OVER()::int AS total_rows, o.id, o.status, o.fulfillment, o.subtotal_cents, o.delivery_fee_cents, o.platform_fee_cents, o.seller_net_cents, o.currency,
            o.created_at, o.paid_at, o.offer_id IS NOT NULL AS from_offer, b.display_name AS buyer_name, s.display_name AS seller_name,
            o.payment_id, (SELECT string_agg(i.quantity || ' × ' || i.title, ', ') FROM order_items i WHERE i.order_id = o.id) AS items,
            (SELECT coalesce(sum(amount_cents), 0)::int FROM refunds r WHERE r.order_id = o.id AND r.status = 'succeeded') AS refunded_cents
          FROM orders o JOIN users b ON b.id = o.buyer_id JOIN users s ON s.id = o.seller_id
-         WHERE ($1::text IS NULL OR o.status = $1) ORDER BY o.created_at DESC LIMIT 200`,
+         WHERE ($1::text IS NULL OR o.status = $1) ORDER BY o.created_at DESC LIMIT 1000`,
         [status ?? null],
       ),
     );
-    return { orders: rows };
+    return { orders: rows, total: rows[0]?.total_rows ?? 0 };
   });
 
   app.get("/api/admin/payments", async (req) => {
     requireStaff(req, [...FINANCE, "support"]);
     return tx(actorOf(req), async (db) => ({
+      provider: { name: payments.name, sandbox: payments.isSandbox, features: payments.features },
       payments: await many(
         db,
         `SELECT p.id, p.provider, p.provider_ref, p.purpose, p.capture_method, p.amount_cents, p.amount_captured_cents, p.amount_refunded_cents,
@@ -249,7 +281,15 @@ export async function adminRoutes(app: FastifyInstance) {
   app.post("/api/admin/orders/:id/refund", async (req) => {
     requireStaff(req, FINANCE);
     const { id } = parse(idParam, req.params);
-    const body = parse(z.object({ amountCents: z.number().int().min(1), reason: z.string().trim().min(3).max(300) }), req.body);
+    const body = parse(
+      z.object({
+        amountCents: z.number().int().min(1),
+        reason: z.string().trim().min(3).max(300),
+        // Manual providers: the refund was already made in the provider's dashboard; record and settle it in one step.
+        reference: z.string().trim().min(2).max(100).optional(),
+      }),
+      req.body,
+    );
     const r = await tx(actorOf(req), async (db) => {
       const o = await one(db, "SELECT o.*, p.provider_ref, p.status AS payment_status FROM orders o JOIN payments p ON p.id = o.payment_id WHERE o.id = $1", [id]);
       if (!o) throw notFound();
@@ -262,12 +302,64 @@ export async function adminRoutes(app: FastifyInstance) {
         "INSERT INTO refunds (payment_id, order_id, amount_cents, reason, requested_by) VALUES ($1, $2, $3, $4, $5) RETURNING id",
         [o.payment_id, id, body.amountCents, body.reason, req.user!.id],
       );
-      await audit(db, staffAudit(req, "admin.refund.requested", "order", id, { refundId: refund.id, amountCents: body.amountCents, reason: body.reason }));
+      await audit(db, staffAudit(req, "admin.refund.requested", "order", id, { refundId: refund.id, amountCents: body.amountCents, reason: body.reason, reference: body.reference }));
       return { refundId: refund.id, ref: o.provider_ref };
     });
-    // Provider call after commit; the refund.* webhook settles the refund and order state.
-    await payments.refund(r.ref, body.amountCents, r.refundId);
-    return { ok: true, refundId: r.refundId };
+    // Provider call after commit; the refund.* webhook settles the refund and order state. Without a refund API
+    // (Paylink) it stays pending until staff refund in the provider's dashboard and confirm it, or settles now
+    // when they already did and gave the reference.
+    const manual = !payments.features.apiRefunds;
+    if (manual && body.reference) await settleManualRefund(r.refundId, body.reference);
+    else await requestRefund(r.ref, body.amountCents, r.refundId);
+    return { ok: true, refundId: r.refundId, manual, settled: manual && !!body.reference };
+  });
+
+  // Staff refunded in the provider's dashboard: settle it here exactly as a refund webhook would.
+  app.post("/api/admin/refunds/:id/confirm", async (req) => {
+    requireStaff(req, FINANCE);
+    const { id } = parse(idParam, req.params);
+    const { reference } = parse(z.object({ reference: z.string().trim().min(2).max(100) }), req.body);
+    if (payments.features.apiRefunds) throw badRequest("Refunds are settled by the payment provider automatically.");
+    await tx(actorOf(req), async (db) => {
+      const row = await one(db, "SELECT status, amount_cents FROM refunds WHERE id = $1", [id]);
+      if (!row) throw notFound();
+      if (row.status !== "pending") throw conflict("This refund is already settled.");
+      await audit(db, staffAudit(req, "admin.refund.confirmed", "refund", id, { reference, amountCents: row.amount_cents }));
+    });
+    await settleManualRefund(id, reference);
+    return { ok: true };
+  });
+
+  // Payouts by bank transfer (providers without a payout API): the seller's account, then marking it sent.
+  app.get("/api/admin/payouts/:id/bank", async (req) => {
+    requireStaff(req, FINANCE);
+    const { id } = parse(idParam, req.params);
+    return tx(actorOf(req), async (db) => {
+      const po = await one(db, "SELECT po.*, u.payout_enc FROM payouts po JOIN users u ON u.id = po.seller_id WHERE po.id = $1", [id]);
+      if (!po) throw notFound();
+      if (!po.payout_enc) throw conflict("This seller hasn't added bank details yet. Ask them to add an IBAN in their account.");
+      await audit(db, staffAudit(req, "admin.payout.bank_viewed", "payout", id));
+      const bank = JSON.parse(decrypt(po.payout_enc)) as { holderName: string; iban: string; bankCode: string };
+      return { holderName: bank.holderName, iban: bank.iban, bankCode: bank.bankCode, amountCents: po.amount_cents, currency: po.currency };
+    });
+  });
+
+  app.post("/api/admin/payouts/:id/mark-paid", async (req) => {
+    requireStaff(req, FINANCE);
+    const { id } = parse(idParam, req.params);
+    const { reference } = parse(z.object({ reference: z.string().trim().min(2).max(100) }), req.body);
+    if (payments.features.apiPayouts) throw badRequest("Payouts are sent by the payment provider automatically.");
+    await tx(actorOf(req), async (db) => {
+      const po = await one(
+        db,
+        `UPDATE payouts po SET status = 'paid', provider_ref = $2, updated_at = now()
+         FROM orders o WHERE po.id = $1 AND o.id = po.order_id AND po.status = 'pending' AND o.status = 'completed' RETURNING po.*`,
+        [id, reference],
+      );
+      if (!po) throw conflict("Only pending payouts for completed orders can be marked paid.");
+      await audit(db, staffAudit(req, "admin.payout.marked_paid", "payout", id, { reference, amountCents: po.amount_cents }));
+    });
+    return { ok: true };
   });
 
   // Sandbox-only tools so disputes and webhook retries can be exercised locally.
@@ -336,14 +428,22 @@ export async function adminRoutes(app: FastifyInstance) {
   // ---- Audit log and jobs ----
   app.get("/api/admin/audit", async (req) => {
     requireStaff(req, ["admin"]);
+    const f = parse(
+      z.object({ q: z.string().trim().max(80).optional(), actorType: z.enum(["user", "staff", "system", "auto_rule"]).optional(), from: z.coerce.date().optional(), to: z.coerce.date().optional() }),
+      req.query,
+    );
     const rows = await tx(actorOf(req), (db) =>
       many(
         db,
-        `SELECT a.id, a.actor_type, a.action, a.target_type, a.target_id, a.details, a.ip, a.request_id, a.created_at, u.display_name AS actor_name
-         FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id ORDER BY a.id DESC LIMIT 300`,
+        `SELECT count(*) OVER()::int AS total_rows, a.id, a.actor_type, a.action, a.target_type, a.target_id, a.details, a.ip, a.request_id, a.created_at, u.display_name AS actor_name
+         FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+         WHERE ($1::text IS NULL OR a.action ILIKE '%' || $1 || '%' OR a.target_id = $1 OR u.display_name ILIKE '%' || $1 || '%')
+           AND ($2::text IS NULL OR a.actor_type = $2) AND ($3::timestamptz IS NULL OR a.created_at >= $3) AND ($4::timestamptz IS NULL OR a.created_at < $4)
+         ORDER BY a.id DESC LIMIT 1000`,
+        [f.q || null, f.actorType ?? null, f.from ?? null, f.to ?? null],
       ),
     );
-    return { entries: rows };
+    return { entries: rows, total: rows[0]?.total_rows ?? 0 };
   });
 
   app.get("/api/admin/jobs", async (req) => {

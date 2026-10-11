@@ -16,6 +16,7 @@ running it; `docs/RUNBOOK.md` covers operations and recovery.
 | AI extraction | Adapter: `local` (rules over OCR text) or `claude` (Anthropic Messages API, vision + structured output) | AI is optional. Local mode works with no keys; Claude mode improves accuracy. Manual listing never depends on AI. |
 | Payments | Adapter: `sandbox` (built-in, clearly labelled) — live provider chosen after country/currency are confirmed | Hosted checkout page, HMAC-signed webhooks, manual capture for offers, refunds, disputes and payouts, all simulated locally. |
 | OTP | Adapter: `dev` (code shown only in development) or `twilio` (Twilio Verify) | Real provider behind the same interface. |
+| E-mail | Adapter: `log` (development) or `smtp` via nodemailer (Gmail: `smtp.gmail.com`, 465 SSL / 587 STARTTLS, app password) | Default way to register and sign in: a 6-digit code by e-mail, hashed like phone codes. |
 | Storage | Adapter: local private disk with HMAC-signed URLs (S3-compatible adapter is the scale path) | Private by default; only published listing photos are public and cacheable. |
 
 ## Module boundaries
@@ -81,21 +82,25 @@ validated again on the server, identifiers are stripped from its output, and it 
 4. Money: sandbox provider, checkout, offers (authorize/capture), sell now, auto-accept, webhooks, refunds, disputes, payouts.
 5. Admin panel with MFA and audit log; web UI; tests for every acceptance item; Docker Compose, CI, backup/restore.
 
-## Design plan (from the installed design skills)
+## Design (v2, "graded")
 
-- **Subject**: buying a used phone or laptop from a stranger. The job of every screen is *trust and a clear total price*.
-- **Signature element**: specs are shown as an "About this device" grouped list (the same shape as the
-  phone's own About screen the seller photographed), with every AI-read field marked as such, plus the
-  verified/unverified state. This is the single bold move; everything else stays quiet.
-- **Colour**: grouped background `#EEF1F4`, surface `#FFFFFF`, ink `#15202B`, muted `#596474`,
-  action green `#0B7A55` (buy, publish, sell now), offer amber `#9A4A00` (bids), danger `#B42318`.
-- **Type**: Bricolage Grotesque for headings and prices (tabular figures), Figtree for UI text. Self-hosted.
-- **Layout**: one column on phones with a five-item bottom tab bar (Browse, Sell, Inbox, Orders, Account),
-  44px minimum targets, safe-area padding; the same pages widen to a two-column grid on desktop.
-- **Heuristics applied**: system status (every async step shows progress), error prevention (explicit
-  confirmation screens for publish, sell now, pay), recognition over recall (reorder, saved filters),
-  plain-language errors. Hooked-UX applied ethically: price-drop and new-match notifications that the user
-  opted into via favourites and offers; no streaks, fake scarcity or dark patterns.
-- **Design sprint (compact)**: the sprint question was "will a seller finish an AI-assisted listing in under
-  three minutes, and will a buyer trust the total price?" The storyboard became the two flows in `README.md`
-  → *Demo walkthrough*; the test script there is what a five-user Friday test should run.
+- **Subject**: buying a used phone or laptop from a stranger in Saudi Arabia. Every screen's job is
+  *trust and a clear total price*.
+- **Signature**: condition is shown as a trade grade stamped on every device photo
+  (NEW / A / B / C / D, in Arabic جديد / أ / ب / ج / د), the vocabulary of the refurbished-device
+  market, with the plain-language meaning beside it wherever condition is explained. The
+  "About this device" spec list keeps the scan icon on values read from the device's own screen.
+- **One bold surface**: the home hero in deep palm green with an Al Sadu weave border (the Bedouin
+  textile pattern of the Gulf) and the search as a command bar; on desktop it carries the grade
+  legend. Everything else is quiet: bone background, hairline borders instead of shadows,
+  varied radii.
+- **Colour**: palm `#0B3B2D` (hero), action green `#0A6B4F`, date amber `#A85400` (offers),
+  sand `#D9C49C` (weave), bone `#F4F5F1`, ink `#13201A`; a matching dark theme.
+- **Type**: Bricolage Grotesque for Latin headings and prices, Noto Kufi Arabic for Arabic headings
+  (the geometric script of Gulf signage), Figtree / Readex Pro for UI text. All self-hosted.
+- **Motion**: one orchestrated hero entrance; everything else responds only to the user.
+  `prefers-reduced-motion` turns it off.
+- **Heuristics applied**: visible system status on every async step, confirmation for publish /
+  sell now / pay, recognition over recall (grades explained in place, reorder), plain-language
+  errors in both languages. Hooked-UX applied ethically: opt-in alerts from favourites and offers,
+  no streaks, fake scarcity or dark patterns.

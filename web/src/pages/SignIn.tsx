@@ -1,27 +1,38 @@
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { api, ApiError } from "../lib/api";
+import { useAppConfig } from "../lib/appConfig";
+import { suggestEmails } from "../lib/emailDomains";
 import { useI18n } from "../lib/i18n";
 import { useSession } from "../lib/session";
 import { Field, Notice, PageHeader } from "../ui/kit";
 
+type Method = "email" | "phone";
+
 export function SignIn() {
   const { t } = useI18n();
   const { refresh } = useSession();
+  const { phoneSignIn } = useAppConfig();
   const nav = useNavigate();
   const [params] = useSearchParams();
   const next = params.get("next")?.startsWith("/") ? params.get("next")! : "/";
-  const [phone, setPhone] = useState("");
+  // E-mail is the default way to register and sign in; a mobile number still works.
+  const [method, setMethod] = useState<Method>("email");
+  const [contact, setContact] = useState("");
   const [challenge, setChallenge] = useState<{ challengeId: string; sentTo: string; devCode?: string } | null>(null);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const isEmail = method === "email";
+  const base = isEmail ? "/api/auth/email" : "/api/auth/otp";
+  const suggestions = isEmail ? suggestEmails(contact) : [];
+  const contactBody = () => (isEmail ? { email: contact } : { phone: contact });
 
   const send = async () => {
     setBusy(true);
     setError(null);
     try {
-      setChallenge(await api("/api/auth/otp/send", { body: { phone } }));
+      setChallenge(await api(`${base}/send`, { body: contactBody() }));
       setCode("");
     } catch (e) {
       setError((e as ApiError).message);
@@ -34,7 +45,7 @@ export function SignIn() {
     setBusy(true);
     setError(null);
     try {
-      await api("/api/auth/otp/verify", { body: { challengeId: challenge!.challengeId, phone, code } });
+      await api(`${base}/verify`, { body: { challengeId: challenge!.challengeId, ...contactBody(), code } });
       await refresh();
       nav(next, { replace: true });
     } catch (e) {
@@ -44,10 +55,17 @@ export function SignIn() {
     }
   };
 
+  const switchMethod = () => {
+    setMethod(isEmail ? "phone" : "email");
+    setContact("");
+    setChallenge(null);
+    setError(null);
+  };
+
   return (
     <div style={{ maxWidth: 440, margin: "0 auto" }}>
-      <PageHeader title={t("signin.title")} back />
-      <p className="muted">{t("signin.why")}</p>
+      <PageHeader title={t(isEmail ? "signin.emailTitle" : "signin.title")} back />
+      <p className="muted">{t(isEmail ? "signin.emailWhy" : "signin.why")}</p>
       <form
         className="card stack"
         onSubmit={(e) => {
@@ -58,16 +76,67 @@ export function SignIn() {
       >
         {!challenge ? (
           <>
-            <Field label={t("signin.phone")} hint={t("signin.phoneHint")} error={error}>
-              {(id, d) => (
-                <input id={id} className="input ltr" type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} aria-describedby={d} aria-invalid={!!error || undefined} required />
-              )}
-            </Field>
-            <button className="btn primary block" disabled={busy || phone.length < 6}>{t("signin.sendCode")}</button>
+            {isEmail ? (
+              <>
+                <Field label={t("signin.email")} hint={t("signin.emailHint")} error={error}>
+                  {(id, d) => (
+                    <input
+                      id={id}
+                      className="input ltr"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={contact}
+                      onChange={(e) => setContact(e.target.value)}
+                      onKeyDown={(e) => {
+                        // Tab completes the domain ("name@g" → name@gmail.com), like a search box.
+                        if (e.key === "Tab" && !e.shiftKey && suggestions[0]?.kind === "complete") {
+                          e.preventDefault();
+                          setContact(suggestions[0].email);
+                        }
+                      }}
+                      aria-describedby={d}
+                      aria-invalid={!!error || undefined}
+                      required
+                    />
+                  )}
+                </Field>
+                {suggestions[0]?.kind === "complete" && (
+                  <div className="chips ltr" role="group" aria-label={t("signin.suggestions")}>
+                    {suggestions.map((s) => (
+                      <button key={s.email} type="button" className="chip" onClick={() => setContact(s.email)}>
+                        @{s.email.split("@")[1]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {suggestions[0]?.kind === "typo" && (
+                  <p className="muted" style={{ margin: 0 }} aria-live="polite">
+                    {t("signin.didYouMean")}{" "}
+                    <button type="button" className="btn ghost sm ltr" onClick={() => setContact(suggestions[0]!.email)}>
+                      {suggestions[0].email}
+                    </button>
+                  </p>
+                )}
+              </>
+            ) : (
+              <Field label={t("signin.phone")} hint={t("signin.phoneHint")} error={error}>
+                {(id, d) => (
+                  <input id={id} className="input ltr" type="tel" inputMode="tel" autoComplete="tel" value={contact} onChange={(e) => setContact(e.target.value)} aria-describedby={d} aria-invalid={!!error || undefined} required />
+                )}
+              </Field>
+            )}
+            <button className="btn primary block" disabled={busy || (isEmail ? !/^\S+@\S+\.\S+$/.test(contact.trim()) : contact.length < 6)}>{t("signin.sendCode")}</button>
+            {(phoneSignIn || !isEmail) && (
+              <button type="button" className="btn ghost sm" onClick={switchMethod}>{t(isEmail ? "signin.usePhone" : "signin.useEmail")}</button>
+            )}
           </>
         ) : (
           <>
-            <Field label={t("signin.code")} hint={t("signin.sentTo", { p: challenge.sentTo })} error={error}>
+            {/* Show the full address the person typed, so a typo ("walashy@" for "walashyksa@") is easy to spot. */}
+            <Field label={t("signin.code")} hint={t("signin.sentTo", { p: isEmail ? contact.trim().toLowerCase() : challenge.sentTo })} error={error}>
               {(id, d) => (
                 <input
                   id={id}
@@ -84,9 +153,10 @@ export function SignIn() {
               )}
             </Field>
             {challenge.devCode && <Notice kind="warn">{t("signin.devCode", { c: challenge.devCode })}</Notice>}
+            {isEmail && !challenge.devCode && <p className="muted" style={{ margin: 0 }}>{t("signin.checkSpam")}</p>}
             <button className="btn primary block" disabled={busy || code.length !== 6}>{t("signin.verify")}</button>
             <div className="row between">
-              <button type="button" className="btn ghost sm" onClick={() => setChallenge(null)}>{t("signin.changeNumber")}</button>
+              <button type="button" className="btn ghost sm" onClick={() => setChallenge(null)}>{t(isEmail ? "signin.changeEmail" : "signin.changeNumber")}</button>
               <button type="button" className="btn ghost sm" onClick={send} disabled={busy}>{t("signin.resend")}</button>
             </div>
           </>

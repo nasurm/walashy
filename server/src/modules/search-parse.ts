@@ -60,7 +60,7 @@ export function parseQuery(input: string): ParsedQuery {
   let q = ` ${normalizeText(input).toLowerCase().slice(0, 200)} `;
   const out: ParsedQuery = { terms: [] };
   if (PHONE_WORDS.test(q)) out.category = "phone";
-  else if (LAPTOP_WORDS.test(q)) out.category = "laptop";
+  else if (LAPTOP_WORDS.test(q)) out.category = "laptop"; // recognised, but laptops are switched off in search for now
   const take = (re: RegExp, fn: (m: RegExpMatchArray) => void) => {
     const m = q.match(re);
     if (m) {

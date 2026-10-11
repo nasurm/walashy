@@ -90,10 +90,17 @@ describe("private data isolation", () => {
     expect((await app.inject({ url: otherFile })).statusCode).toBe(404);
   });
 
+  it("refuses listings in a category staff haven't opened", async () => {
+    const a = await login();
+    const res = await a.req("POST", "/api/listings", { category: "laptop", mode: "manual" });
+    expect(res.status).toBe(400);
+  });
+
   it("enforces row-level security in the database itself", async () => {
     const a = await login();
     const b = await login();
-    const { json } = await a.req("POST", "/api/listings", { category: "laptop", mode: "manual" });
+    const { json } = await a.req("POST", "/api/listings", { category: "phone", mode: "manual" });
+    expect(json.id).toBeTruthy();
     // Query as the runtime role with B's identity and no WHERE clause: A's draft must not appear.
     const { pool } = await import("../src/lib/db.js");
     const client = await pool.connect();
