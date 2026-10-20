@@ -114,13 +114,31 @@ ALTER TABLE conversations ADD CONSTRAINT conversations_completed_check
   CHECK (deal_status <> 'completed' OR (seller_confirmed_at IS NOT NULL AND buyer_confirmed_at IS NOT NULL));
 
 CREATE INDEX conversations_listing_deal_idx ON conversations (listing_id, deal_status);
+-- One open deal per buyer and listing; once it's completed or cancelled the same people can start a new one
+-- (buy another unit, or try again after a cancellation).
+ALTER TABLE conversations DROP CONSTRAINT conversations_listing_id_buyer_id_key;
+CREATE UNIQUE INDEX conversations_open_deal_idx ON conversations (listing_id, buyer_id) WHERE deal_status IN ('open', 'agreed', 'reserved');
+CREATE INDEX conversations_listing_buyer_idx ON conversations (listing_id, buyer_id, created_at DESC);
 
 -- Messages carry structured kinds: a price proposal, a shared contact card, or a deal event.
 ALTER TABLE messages ADD COLUMN kind text NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'proposal', 'contact', 'event'));
 ALTER TABLE messages ADD COLUMN meta jsonb NOT NULL DEFAULT '{}'::jsonb;
--- Participants update a proposal's state (accepted, declined, withdrawn); the API allows nothing else.
+-- Participants update a proposal's state (accepted, declined, withdrawn). The trigger below keeps them to that.
 CREATE POLICY messages_participant_update ON messages FOR UPDATE USING (
   EXISTS (SELECT 1 FROM conversations c WHERE c.id = conversation_id AND (c.buyer_id = app_uid() OR c.seller_id = app_uid())));
+
+-- What a message says, who sent it and when can't be rewritten; only a proposal's state changes, and only staff hide.
+CREATE FUNCTION messages_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.body IS DISTINCT FROM OLD.body OR NEW.sender_id IS DISTINCT FROM OLD.sender_id OR NEW.conversation_id IS DISTINCT FROM OLD.conversation_id
+     OR NEW.kind IS DISTINCT FROM OLD.kind OR NEW.created_at IS DISTINCT FROM OLD.created_at OR NEW.masked IS DISTINCT FROM OLD.masked
+     OR (NEW.meta IS DISTINCT FROM OLD.meta AND OLD.kind <> 'proposal')
+     OR (NEW.hidden_at IS DISTINCT FROM OLD.hidden_at AND NOT (app_is_staff() OR app_is_system())) THEN
+    RAISE EXCEPTION 'messages: this change is not allowed';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER messages_guard BEFORE UPDATE ON messages FOR EACH ROW EXECUTE FUNCTION messages_guard();
 
 -- A buyer keeps seeing the listing of a deal they're in, even after the seller pauses it.
 DROP POLICY listings_read ON listings;
@@ -178,6 +196,30 @@ BEGIN
 END $$;
 
 GRANT EXECUTE ON FUNCTION app_deal_hold(uuid), app_deal_release(uuid), app_listing_sync(uuid) TO :app_role;
+
+-- Held units and the people and listing of a deal change only through the functions above (which run as the
+-- owner) or the system role; a participant's own UPDATE can't touch them.
+CREATE FUNCTION conversations_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user = session_user AND NOT app_is_system() AND (
+       NEW.units_held IS DISTINCT FROM OLD.units_held OR NEW.buyer_id IS DISTINCT FROM OLD.buyer_id
+       OR NEW.seller_id IS DISTINCT FROM OLD.seller_id OR NEW.listing_id IS DISTINCT FROM OLD.listing_id
+       OR (NEW.receipt_code IS DISTINCT FROM OLD.receipt_code AND OLD.receipt_code IS NOT NULL)) THEN
+    RAISE EXCEPTION 'conversations: this change is not allowed';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER conversations_guard BEFORE UPDATE ON conversations FOR EACH ROW EXECUTE FUNCTION conversations_guard();
+
+-- Agreed prices of completed deals, for the price guide: product, price and condition only (no people, no deal),
+-- so any request can read the market without seeing whose deal it was.
+CREATE FUNCTION app_completed_deal_prices(p_products uuid[]) RETURNS TABLE (product_id uuid, price_cents int, condition text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT l.product_id, coalesce(c.agreed_price_cents, l.price_cents), l.condition
+  FROM conversations c JOIN listings l ON l.id = c.listing_id
+  WHERE l.product_id = ANY(p_products) AND c.deal_status = 'completed' AND c.completed_at > now() - interval '180 days'
+$$;
+GRANT EXECUTE ON FUNCTION app_completed_deal_prices(uuid[]) TO :app_role;
 
 -- ---------------------------------------------------------------------------
 -- 6. Reviews both ways, only from deals both people confirmed

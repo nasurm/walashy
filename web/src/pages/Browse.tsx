@@ -326,7 +326,7 @@ function DealsRow() {
   );
 }
 
-const SAVED_KEYS = ["q", "brand", "series", "model", "storage", "maxPrice", "minPrice", "minCondition", "delivery", "city"] as const;
+const SAVED_KEYS = ["q", "category", "brand", "series", "model", "storage", "maxPrice", "minPrice", "minCondition", "delivery", "city"] as const;
 
 /** "Alert me": keeps this search and tells the buyer the moment a matching phone is listed. */
 function SaveSearch({ params, label, primary }: { params: URLSearchParams; label: string; primary?: boolean }) {

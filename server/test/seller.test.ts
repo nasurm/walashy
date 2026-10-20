@@ -95,6 +95,11 @@ describe("alerts", () => {
     await drainJobs();
     expect(await notes(fan.id, "alert.price_drop")).toHaveLength(1);
     expect((await anon()("GET", `/api/catalog/listings/${l.id}`)).json.wasCents).toBeNull();
+    // Raising it and dropping straight back isn't a price drop either.
+    await seller.req("PATCH", `/api/listings/${l.id}`, { priceCents: 150_000 });
+    await drainJobs();
+    expect(await notes(fan.id, "alert.price_drop")).toHaveLength(1);
+    expect((await anon()("GET", `/api/catalog/listings/${l.id}`)).json.wasCents).toBeNull();
   });
 
   it("alerts saved searches when a matching phone is first listed", async () => {

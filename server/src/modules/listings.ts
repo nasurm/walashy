@@ -9,7 +9,8 @@ import { audit } from "../lib/audit.js";
 import { invalidateCatalog } from "../lib/cache.js";
 import { sha256 } from "../lib/crypto.js";
 import { normalizeDigits } from "../lib/text.js";
-import { SYSTEM, many, one, tx, type Db } from "../lib/db.js";
+import { many, one, tx, type Db } from "../lib/db.js";
+import { syncListingStatus } from "./deals.js";
 import { AppError, badRequest, conflict, notFound } from "../lib/errors.js";
 import { normaliseForOcr, processPhoto } from "../lib/images.js";
 import { enqueue } from "../lib/jobs.js";
@@ -58,7 +59,7 @@ export async function sellerListingView(db: Db, id: string) {
     (l.specs.brand?.value && l.specs.model?.value
       ? (await one(db, "SELECT id FROM products WHERE slug = $1", [productSlug(category, l.specs.brand.value, l.specs.model.value, storageGb(l.specs.storage?.value))]))?.id
       : null);
-  const guide = productId ? await tx(SYSTEM, (sys) => priceGuide(sys, productId, l.condition ?? "good", l.id)) : null;
+  const guide = productId ? await priceGuide(db, productId, l.condition ?? "good", l.id) : null;
   return {
     id: l.id,
     status: l.status,
@@ -227,17 +228,22 @@ export async function listingRoutes(app: FastifyInstance) {
         qtyAvailable = body.quantity - sold;
       }
       const status = l.status === "sold_out" && qtyAvailable > 0 ? "active" : l.status;
-      // A lower price on a live listing is remembered ("was X"), and people who saved it hear about it.
+      // A lower price on a live listing is remembered ("was X") and people who saved it hear about it, but only from
+      // a price that stood for a day: raising it and dropping straight back isn't a price drop.
       const live = ["active", "reserved"].includes(l.status);
-      const priceDrop = live && body.priceCents !== undefined && l.price_cents && body.priceCents < l.price_cents;
+      const changedAgo = l.price_changed_at ? Date.now() - new Date(l.price_changed_at).getTime() : Infinity;
+      const inDrop = !!l.previous_price_cents && l.previous_price_cents > l.price_cents && changedAgo < 14 * 86_400_000;
+      const priceDrop = live && body.priceCents !== undefined && l.price_cents && body.priceCents < l.price_cents && (changedAgo > 86_400_000 || inDrop);
       const priceRise = body.priceCents !== undefined && l.price_cents && body.priceCents > l.price_cents;
+      // Dropping again within a drop keeps the original "was" price.
+      const wasCents = priceDrop ? (inDrop ? l.previous_price_cents : l.price_cents) : null;
       await db.query(
         `UPDATE listings SET specs = $2, condition = coalesce($3, condition), defects = coalesce($4, defects),
            accessories = coalesce($5, accessories), description = coalesce($6, description), price_cents = coalesce($7, price_cents),
            quantity_total = $8, quantity_available = $9, city = coalesce($10, city), pickup_available = coalesce($11, pickup_available),
            delivery_available = coalesce($12, delivery_available), delivery_fee_cents = coalesce($13, delivery_fee_cents),
            delivery_days = coalesce($14, delivery_days), title = $15, status = $16, negotiable = coalesce($17, negotiable),
-           previous_price_cents = CASE WHEN $18 THEN price_cents WHEN $19 THEN NULL ELSE previous_price_cents END,
+           previous_price_cents = CASE WHEN $18 THEN $20::int WHEN $19 THEN NULL ELSE previous_price_cents END,
            price_changed_at = CASE WHEN $18 OR $19 THEN now() ELSE price_changed_at END,
            version = version + 1, updated_at = now()
          WHERE id = $1`,
@@ -245,10 +251,12 @@ export async function listingRoutes(app: FastifyInstance) {
           id, specs, body.condition ?? null, body.defects ?? null, body.accessories ?? null, body.description ?? null,
           body.priceCents ?? null, qtyTotal, qtyAvailable, body.city ?? null, body.pickupAvailable ?? null,
           body.deliveryAvailable ?? null, body.deliveryFeeCents ?? null, body.deliveryDays ?? null,
-          buildTitle(l.category, specs), status, body.negotiable ?? null, !!priceDrop, !!priceRise,
+          buildTitle(l.category, specs), status, body.negotiable ?? null, !!priceDrop, !!priceRise, wasCents,
         ],
       );
-      if (priceDrop) await enqueue(db, "alerts.price_drop", { listingId: id, wasCents: l.price_cents }, { dedupeKey: `pricedrop:${id}` });
+      // Quantity changes can free or exhaust stock: the status follows (see app_listing_sync).
+      if (["active", "reserved", "sold_out"].includes(status)) await syncListingStatus(db, id);
+      if (priceDrop) await enqueue(db, "alerts.price_drop", { listingId: id, wasCents }, { dedupeKey: `pricedrop:${id}` });
       if (l.status !== "draft") invalidateCatalog();
       const view = await sellerListingView(db, id);
       return { ...view, readyProblems: readiness(view) };
@@ -311,9 +319,10 @@ export async function listingRoutes(app: FastifyInstance) {
           expiryFromNow(),
         ]);
         await db.query("UPDATE media SET is_public = $2 WHERE listing_id = $1 AND kind = 'photo'", [id, next !== "paused"]);
+        if (next !== "paused") await syncListingStatus(db, id); // nothing left but a reservation → reserved
         await audit(db, { actorId: u.id, actorType: "user", action: `listing.${action}`, targetType: "listing", targetId: id, details: { from: l.status }, ip: req.ip, requestId: req.id });
         invalidateCatalog();
-        return { ok: true, status: next };
+        return { ok: true, status: (await one(db, "SELECT status FROM listings WHERE id = $1", [id])).status };
       });
     });
   }

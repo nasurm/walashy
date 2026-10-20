@@ -15,6 +15,7 @@ const CONDITION_FACTOR: Record<string, number> = { new: 1.25, like_new: 1.12, go
 const OF_NEW_PRICE: Record<string, number> = { new: 0.93, like_new: 0.74, good: 0.64, fair: 0.54, for_parts: 0.28 };
 const DEAL_WEIGHT = 2;
 const MIN_SAMPLES = 3;
+const MIN_DEALS = 3;
 
 export type PriceGuide = {
   lowCents: number;
@@ -97,13 +98,12 @@ export async function priceGuides(db: Db, keys: { productId: string; condition: 
      WHERE product_id = ANY($1) AND status IN ('active', 'reserved') AND price_cents IS NOT NULL`,
     [productIds],
   );
-  const deals = await many(
-    db,
-    `SELECT c.listing_id AS id, l.product_id, coalesce(c.agreed_price_cents, l.price_cents) AS price_cents, l.condition
-     FROM conversations c JOIN listings l ON l.id = c.listing_id
-     WHERE l.product_id = ANY($1) AND c.deal_status = 'completed' AND c.completed_at > now() - interval '180 days'`,
-    [productIds],
-  );
+  // Agreed prices are private to the two people, so they only count once a product has a few of them: a single
+  // deal can never be read back from the guide. The function returns prices only, so any role can call it.
+  const allDeals = await many(db, "SELECT product_id, price_cents, condition FROM app_completed_deal_prices($1)", [productIds]);
+  const dealCount = new Map<string, number>();
+  for (const d of allDeals) dealCount.set(d.product_id, (dealCount.get(d.product_id) ?? 0) + 1);
+  const deals = allDeals.filter((d) => (dealCount.get(d.product_id) ?? 0) >= MIN_DEALS);
   const products = await many(db, "SELECT id, new_price_cents FROM products WHERE id = ANY($1)", [productIds]);
   const newPrice = new Map(products.map((p) => [p.id, p.new_price_cents as number | null]));
   for (const k of keys) {

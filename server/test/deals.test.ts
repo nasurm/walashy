@@ -165,6 +165,57 @@ describe("the deal journey", () => {
   });
 });
 
+describe("deal rules found in review", () => {
+  it("freezes price and quantity once a handover is confirmed, so held stock always matches the deal", async () => {
+    const seller = await login();
+    const buyer = await login();
+    const l = await createPublishedListing(seller, { quantity: 5 });
+    const id = await openDeal(buyer, l.id);
+    await seller.req("POST", `/api/conversations/${id}/confirm`, { confirm: true });
+    expect((await listingRow(l.id)).quantity_available).toBe(4);
+    expect((await buyer.req("POST", `/api/conversations/${id}/proposals`, { priceCents: 1000, quantity: 3 })).status).toBe(409);
+    await buyer.req("POST", `/api/conversations/${id}/confirm`, { confirm: true });
+    expect((await listingRow(l.id)).quantity_available).toBe(4);
+  });
+
+  it("lets the same buyer start a new deal after one completes or is cancelled", async () => {
+    const seller = await login();
+    const buyer = await login();
+    const l = await createPublishedListing(seller, { quantity: 3 });
+    const first = await openDeal(buyer, l.id);
+    await buyer.req("POST", `/api/conversations/${first}/cancel`, {});
+    const second = await openDeal(buyer, l.id, "Sorry, still want it");
+    expect(second).not.toBe(first);
+    expect((await openDeal(buyer, l.id)).toString()).toBe(second); // one open deal at a time
+    expect((await buyer.req("GET", `/api/catalog/listings/${l.id}/me`)).json.deal).toEqual({ id: second, status: "open" });
+    expect((await buyer.req("POST", `/api/conversations/${second}/proposals`, { priceCents: 30_000 })).status).toBe(200);
+  });
+
+  it("closes a waiting price when the seller reserves, and keeps the listing status in step with quantity edits", async () => {
+    const seller = await login();
+    const buyer = await login();
+    const l = await createPublishedListing(seller, { quantity: 1 });
+    const id = await openDeal(buyer, l.id);
+    await buyer.req("POST", `/api/conversations/${id}/proposals`, { priceCents: 30_000 });
+    await seller.req("POST", `/api/conversations/${id}/reserve`);
+    const s = await dealState(seller, id);
+    expect(s.messages.find((m: any) => m.kind === "proposal").meta.status).toBe("replaced");
+    expect((await seller.req("GET", "/api/conversations")).json.conversations.find((c: any) => c.id === id).needs).not.toBe("answer_price");
+    expect((await listingRow(l.id)).status).toBe("reserved");
+    await seller.req("PATCH", `/api/listings/${l.id}`, { quantity: 2 });
+    expect(await listingRow(l.id)).toMatchObject({ status: "active", quantity_available: 1 });
+  });
+
+  it("won't let a participant rewrite held stock or messages directly in the database", async () => {
+    const seller = await login();
+    const buyer = await login();
+    const l = await createPublishedListing(seller);
+    const id = await openDeal(buyer, l.id, "hello");
+    await expect(asApp(buyer.id, "UPDATE conversations SET units_held = 5 WHERE id = $1", [id])).rejects.toThrow(/not allowed/);
+    await expect(asApp(buyer.id, "UPDATE messages SET body = 'edited' WHERE conversation_id = $1", [id])).rejects.toThrow(/not allowed/);
+  });
+});
+
 describe("direct contact", () => {
   it("reveals WhatsApp or the number only when the seller allows it, and records the lead as a deal", async () => {
     const seller = await login();

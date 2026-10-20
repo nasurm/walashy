@@ -33,6 +33,15 @@ const RECEIPT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I
 type Role = "buyer" | "seller";
 type DealRow = Record<string, any>;
 
+/** A buyer has at most one open deal per listing; after it completes or is cancelled they can start another. */
+const OPEN_DEAL_CONFLICT = "ON CONFLICT (listing_id, buyer_id) WHERE deal_status IN ('open', 'agreed', 'reserved') DO NOTHING";
+const openDealFor = (db: Db, listingId: string, buyerId: string) =>
+  one(db, "SELECT * FROM conversations WHERE listing_id = $1 AND buyer_id = $2 AND deal_status IN ('open', 'agreed', 'reserved')", [listingId, buyerId]);
+
+/** Proposals still waiting for an answer are closed when the deal moves past negotiating. */
+const closeOpenProposals = (db: Db, id: string) =>
+  db.query("UPDATE messages SET meta = jsonb_set(meta, '{status}', '\"replaced\"') WHERE conversation_id = $1 AND kind = 'proposal' AND meta->>'status' = 'open'", [id]);
+
 const otherParty = (c: DealRow, userId: string) => (c.buyer_id === userId ? c.seller_id : c.buyer_id);
 const roleOf = (c: DealRow, userId: string): Role => (c.buyer_id === userId ? "buyer" : "seller");
 
@@ -90,9 +99,11 @@ function actionsFor(c: DealRow, role: Role, reviewed: boolean) {
   const live = OPEN_STATES.includes(c.deal_status);
   const listingLive = ["active", "reserved"].includes(c.listing_status);
   const mineConfirmed = role === "seller" ? !!c.seller_confirmed_at : !!c.buyer_confirmed_at;
+  // Once either side says the handover happened, the price and quantity are settled (and units may be held).
+  const handedOver = !!c.seller_confirmed_at || !!c.buyer_confirmed_at;
   return {
-    propose: live && c.deal_status !== "reserved" && listingLive,
-    reserve: role === "seller" && (c.deal_status === "open" || c.deal_status === "agreed") && c.listing_status === "active",
+    propose: live && c.deal_status !== "reserved" && listingLive && !handedOver,
+    reserve: role === "seller" && (c.deal_status === "open" || c.deal_status === "agreed") && c.listing_status === "active" && !handedOver,
     meetup: live,
     confirm: live && !mineConfirmed,
     cancel: live && (role === "seller" || !c.seller_confirmed_at),
@@ -145,10 +156,10 @@ export async function dealRoutes(app: FastifyInstance) {
       if (l.seller_id === u.id) throw badRequest("This is your own listing.");
       const ins = await one(
         db,
-        "INSERT INTO conversations (listing_id, buyer_id, seller_id) VALUES ($1, $2, $3) ON CONFLICT (listing_id, buyer_id) DO NOTHING RETURNING id",
+        `INSERT INTO conversations (listing_id, buyer_id, seller_id) VALUES ($1, $2, $3) ${OPEN_DEAL_CONFLICT} RETURNING id`,
         [body.listingId, u.id, l.seller_id],
       );
-      const c = await one(db, "SELECT * FROM conversations WHERE listing_id = $1 AND buyer_id = $2", [body.listingId, u.id]);
+      const c = await openDealFor(db, body.listingId, u.id);
       return { id: c.id as string, created: !!ins };
     });
     if (created) await track(body.listingId, "chat", req);
@@ -187,10 +198,10 @@ export async function dealRoutes(app: FastifyInstance) {
     // The contact opens a deal, so the journey is tracked even when the talking happens on WhatsApp.
     const dealId = await tx(actorOf(req), async (db) => {
       await db.query(
-        "INSERT INTO conversations (listing_id, buyer_id, seller_id, source) VALUES ($1, $2, $3, $4) ON CONFLICT (listing_id, buyer_id) DO NOTHING",
+        `INSERT INTO conversations (listing_id, buyer_id, seller_id, source) VALUES ($1, $2, $3, $4) ${OPEN_DEAL_CONFLICT}`,
         [id, u.id, r.listing.seller_id, method],
       );
-      const c = await one(db, "SELECT * FROM conversations WHERE listing_id = $1 AND buyer_id = $2", [id, u.id]);
+      const c = await openDealFor(db, id, u.id);
       const already = await one(db, "SELECT 1 FROM messages WHERE conversation_id = $1 AND kind = 'event' AND body = 'contact_opened' AND meta->>'method' = $2", [c.id, method]);
       if (!already) {
         await post(db, c, u, "event", "contact_opened", { method });
@@ -233,7 +244,7 @@ export async function dealRoutes(app: FastifyInstance) {
            last.body AS last_body, last.kind AS last_kind, last.meta AS last_meta, last.sender_id AS last_sender,
            (SELECT count(*)::int FROM messages m WHERE m.conversation_id = c.id AND m.sender_id <> $1
               AND m.created_at > coalesce((SELECT last_read_at FROM conversation_reads r WHERE r.conversation_id = c.id AND r.user_id = $1), 'epoch')) AS unread,
-           EXISTS (SELECT 1 FROM messages p WHERE p.conversation_id = c.id AND p.kind = 'proposal' AND p.meta->>'status' = 'open' AND p.sender_id <> $1) AS proposal_waiting
+           c.deal_status IN ('open', 'agreed') AND EXISTS (SELECT 1 FROM messages p WHERE p.conversation_id = c.id AND p.kind = 'proposal' AND p.meta->>'status' = 'open' AND p.sender_id <> $1) AS proposal_waiting
          FROM conversations c JOIN listings l ON l.id = c.listing_id
          LEFT JOIN public_profiles other ON other.id = CASE WHEN c.buyer_id = $1 THEN c.seller_id ELSE c.buyer_id END
          LEFT JOIN LATERAL (SELECT body, kind, meta, sender_id FROM messages WHERE conversation_id = c.id AND hidden_at IS NULL ORDER BY created_at DESC LIMIT 1) last ON true
@@ -298,8 +309,10 @@ export async function dealRoutes(app: FastifyInstance) {
       if (!c) throw notFound();
       const msgs = await many(
         db,
-        `SELECT id, sender_id, body, masked, kind, meta, hidden_at, created_at
-         FROM messages WHERE conversation_id = $1 AND ($2::timestamptz IS NULL OR created_at > $2) ORDER BY created_at LIMIT 300`,
+        // The newest 300, oldest first.
+        `SELECT * FROM (SELECT id, sender_id, body, masked, kind, meta, hidden_at, created_at
+           FROM messages WHERE conversation_id = $1 AND ($2::timestamptz IS NULL OR created_at > $2) ORDER BY created_at DESC LIMIT 300) m
+         ORDER BY created_at`,
         [id, after ?? null],
       );
       await db.query(
@@ -355,10 +368,7 @@ export async function dealRoutes(app: FastifyInstance) {
       if (!actionsFor(c, role, false).propose) throw conflict("Prices can't be changed at this stage of the deal.");
       if (body.quantity > c.quantity_available + c.units_held) throw badRequest("The seller doesn't have that many.");
       // One open price at a time: a new proposal replaces whatever was waiting.
-      await db.query(
-        "UPDATE messages SET meta = jsonb_set(meta, '{status}', '\"replaced\"') WHERE conversation_id = $1 AND kind = 'proposal' AND meta->>'status' = 'open'",
-        [id],
-      );
+      await closeOpenProposals(db, id);
       const m = await post(db, c, u, "proposal", "proposal", { priceCents: body.priceCents, quantity: body.quantity, status: "open", by: role });
       await notify(
         db,
@@ -440,6 +450,7 @@ export async function dealRoutes(app: FastifyInstance) {
         [id, c.price_cents],
       );
       c.deal_status = "reserved";
+      await closeOpenProposals(db, id);
       await syncListingStatus(db, c.listing_id);
       await post(db, c, u, "event", "reserved", { quantity: c.quantity });
       await notify(db, c.buyer_id, "deal.reserved", NOTIFY.reserved, { name: u.displayName, title: c.title }, `/inbox/${id}`);
@@ -473,6 +484,7 @@ export async function dealRoutes(app: FastifyInstance) {
              agreed_price_cents = coalesce(agreed_price_cents, $3), updated_at = now() WHERE id = $1`,
           [id, receiptCode(), c.price_cents],
         );
+        await closeOpenProposals(db, id);
         await post(db, c, u, "event", "completed", {});
         const names = await one(
           db,
@@ -513,11 +525,11 @@ export async function dealRoutes(app: FastifyInstance) {
            seller_confirmed_at = NULL, buyer_confirmed_at = NULL, updated_at = now() WHERE id = $1`,
         [id, u.id, maskContactInfo(reason).text || null],
       );
-      await db.query("UPDATE messages SET meta = jsonb_set(meta, '{status}', '\"replaced\"') WHERE conversation_id = $1 AND kind = 'proposal' AND meta->>'status' = 'open'", [id]);
+      await closeOpenProposals(db, id);
       await syncListingStatus(db, c.listing_id);
       await post(db, c, u, "event", "cancelled", { reason: maskContactInfo(reason).text });
       await notify(db, otherParty(c, u.id), "deal.cancelled", NOTIFY.cancelled, { name: u.displayName, title: c.title, reason: maskContactInfo(reason).text }, `/inbox/${id}`);
-      await audit(db, { actorId: u.id, actorType: "user", action: "deal.cancelled", targetType: "conversation", targetId: id, details: { role, reason }, ip: req.ip, requestId: req.id });
+      await audit(db, { actorId: u.id, actorType: "user", action: "deal.cancelled", targetType: "conversation", targetId: id, details: { role, reason: maskContactInfo(reason).text }, ip: req.ip, requestId: req.id });
       return { ok: true };
     });
   });

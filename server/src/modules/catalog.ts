@@ -104,7 +104,13 @@ export async function catalogRoutes(app: FastifyInstance) {
 
   app.get("/api/catalog/listings/:id", async (req, reply) => {
     const { id } = parse(idParam, req.params);
-    const data = await cached(`listing:${id}`, 15_000, () => listingDetail(id));
+    const data = await cached(`listing:${id}`, 15_000, async () => {
+      const d = await listingDetail(id);
+      if (!d) return null;
+      // Track records read across users (system role), so they're fetched after the listing's transaction, not inside it.
+      const trust = (await tx(SYSTEM, (sys) => trustOf(sys, [d.seller.id]))).get(d.seller.id)!;
+      return { ...d, seller: { ...d.seller, rating: trust.rating, trust } };
+    });
     if (!data) throw notFound("This listing isn't available.");
     publicCache(reply, 15);
     return data;
@@ -210,7 +216,7 @@ export async function catalogRoutes(app: FastifyInstance) {
     return tx(actorOf(req), async (db) => {
       const fav = await one(db, "SELECT 1 FROM favorites WHERE user_id = $1 AND listing_id = $2", [req.user!.id, id]);
       const own = await one(db, "SELECT 1 FROM listings WHERE id = $1 AND seller_id = $2", [id, req.user!.id]);
-      const deal = await one(db, "SELECT id, deal_status FROM conversations WHERE listing_id = $1 AND buyer_id = $2", [id, req.user!.id]);
+      const deal = await one(db, "SELECT id, deal_status FROM conversations WHERE listing_id = $1 AND buyer_id = $2 ORDER BY created_at DESC LIMIT 1", [id, req.user!.id]);
       return { favorite: !!fav, isOwner: !!own, deal: deal ? { id: deal.id, status: deal.deal_status } : null };
     });
   });
@@ -357,10 +363,8 @@ async function runSearch(f: Filters) {
       st.params,
     );
 
-    // Fair-price verdicts for every card, from one pass over the market (needs completed deals: system role).
-    const guides = await tx(SYSTEM, (sys) =>
-      priceGuides(sys, rows.map((r) => ({ productId: r.product_id, condition: r.condition, excludeListingId: r.id }))),
-    );
+    // Fair-price verdicts for every card, from one pass over the market.
+    const guides = await priceGuides(db, rows.map((r) => ({ productId: r.product_id, condition: r.condition, excludeListingId: r.id })));
 
     return {
       filters: {
@@ -447,10 +451,7 @@ async function listingDetail(id: string) {
        WHERE o.product_id = $1 AND o.id <> $2 AND o.status = 'active' ORDER BY o.price_cents LIMIT 6`,
       [l.product_id, id],
     );
-    const { guide, trust } = await tx(SYSTEM, async (sys) => ({
-      guide: (await priceGuides(sys, [{ productId: l.product_id, condition: l.condition, excludeListingId: id }])).get(guideKey(l.product_id, l.condition, id)) ?? null,
-      trust: (await trustOf(sys, [l.seller_id])).get(l.seller_id)!,
-    }));
+    const guide = (await priceGuides(db, [{ productId: l.product_id, condition: l.condition, excludeListingId: id }])).get(guideKey(l.product_id, l.condition, id)) ?? null;
     return {
       id: l.id,
       status: l.status,
@@ -484,8 +485,6 @@ async function listingDetail(id: string) {
         verified: l.seller_status === "verified",
         city: l.seller_city,
         memberSince: l.seller_since,
-        rating: trust.rating,
-        trust,
       },
       // How a buyer can reach the seller. Chat always works; the numbers themselves are revealed one at a time.
       contact: { chat: true, whatsapp: l.whatsapp, calls: l.calls },

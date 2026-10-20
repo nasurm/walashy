@@ -15,6 +15,7 @@ const MAX_SAVED = 20;
 const savedQuery = z
   .object({
     q: z.string().max(200).optional(),
+    category: z.string().max(30).optional(),
     brand: z.string().max(400).optional(),
     series: z.string().max(400).optional(),
     model: z.string().max(400).optional(),

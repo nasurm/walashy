@@ -25,7 +25,9 @@ export async function alertNewListing(listingId: string) {
     ),
   );
   let sent = 0;
+  const told = new Set<string>(); // one alert per person, however many of their searches match
   for (const s of searches) {
+    if (told.has(s.user_id)) continue;
     try {
       const f = await filtersFrom({ ...s.query, limit: 1 });
       const { where, params } = searchWhere(f);
@@ -43,7 +45,10 @@ export async function alertNewListing(listingId: string) {
         await db.query("UPDATE saved_searches SET last_alert_at = now() WHERE id = $1", [s.id]);
         return true;
       });
-      if (hit) sent++;
+      if (hit) {
+        sent++;
+        told.add(s.user_id);
+      }
     } catch (err) {
       log.warn({ savedSearchId: s.id, err: (err as Error).message }, "saved search skipped");
     }

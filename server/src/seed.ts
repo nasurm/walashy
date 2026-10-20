@@ -470,7 +470,7 @@ async function seedOpenDeals(ids: Record<UserKey, string>, listingByModel: Map<s
       const c = await one(
         db,
         `INSERT INTO conversations (listing_id, buyer_id, seller_id, created_at, last_message_at) VALUES ($1, $2, $3, now() - make_interval(hours => $4), now() - make_interval(hours => $4))
-         ON CONFLICT (listing_id, buyer_id) DO NOTHING RETURNING id`,
+         ON CONFLICT (listing_id, buyer_id) WHERE deal_status IN ('open', 'agreed', 'reserved') DO NOTHING RETURNING id`,
         [listingId, ids[buyer], ids[seller], 2 + i * 3],
       );
       if (!c) return;
