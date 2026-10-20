@@ -6,8 +6,8 @@ import { IconSearch } from "../../ui/icons";
 import { Loading, Notice } from "../../ui/kit";
 import { Dashboard } from "./Dashboard";
 import { ReportsPage } from "./Reports";
-import { Listings, Moderation, Offers, Orders, Products, Users } from "./Operations";
-import { Finance } from "./Finance";
+import { Listings, Moderation, Products, Users } from "./Operations";
+import { Deals } from "./Deals";
 import { Catalog } from "./Catalog";
 import { Banners } from "./Banners";
 import { Audit, Settings, SystemHealth } from "./System";
@@ -49,10 +49,8 @@ function Console({ role, name }: { role: string; name: string }) {
           <Route path="catalog" element={<Catalog />} />
           <Route path="banners" element={<Banners />} />
           <Route path="products" element={<Products />} />
+          <Route path="deals" element={<Deals />} />
           <Route path="users" element={<Users />} />
-          <Route path="orders" element={<Orders />} />
-          <Route path="offers" element={<Offers />} />
-          <Route path="finance" element={<Finance />} />
           <Route path="settings" element={<Settings />} />
           <Route path="audit" element={<Audit />} />
           <Route path="system" element={<SystemHealth />} />
@@ -66,10 +64,10 @@ function Console({ role, name }: { role: string; name: string }) {
 type SearchResult = {
   users: { id: string; display_name: string; city: string | null; phone_last4: string | null; seller_status: string; status: string }[];
   listings: { id: string; title: string; status: string; price_cents: number; currency: string }[];
-  orders: { id: string; status: string; total_cents: number; currency: string; buyer_name: string }[];
+  deals: { id: string; deal_status: string; total_cents: number | null; currency: string; created_at: string; buyer_name: string; title: string }[];
 };
 
-/** One box for people, listings and orders. Results open the record's drawer in its section. "/" or Ctrl+K focuses it. */
+/** One box for people, listings and deals (by ID start or bill-of-sale code). Results open the record's drawer in its section. "/" or Ctrl+K focuses it. */
 function GlobalSearch({ shortcut }: { shortcut?: boolean }) {
   const { ta, money } = useA();
   const nav = useNavigate();
@@ -108,7 +106,7 @@ function GlobalSearch({ shortcut }: { shortcut?: boolean }) {
     ? [
         ...res.users.map((u) => ({ key: `u${u.id}`, to: `/admin/users?open=${u.id}`, title: u.display_name, sub: [u.city, u.phone_last4 && `•••${u.phone_last4}`].filter(Boolean).join(" · "), kind: ta("users"), status: u.status })),
         ...res.listings.map((l) => ({ key: `l${l.id}`, to: `/admin/listings?open=${l.id}`, title: l.title, sub: money(l.price_cents, l.currency), kind: ta("listings"), status: l.status })),
-        ...res.orders.map((o) => ({ key: `o${o.id}`, to: `/admin/orders?open=${o.id}`, title: `#${shortId(o.id)}`, sub: `${o.buyer_name} · ${money(o.total_cents, o.currency)}`, kind: ta("orders"), status: o.status })),
+        ...res.deals.map((d) => ({ key: `d${d.id}`, to: `/admin/deals?open=${d.id}`, title: `#${shortId(d.id)} · ${d.title}`, sub: [d.buyer_name, d.total_cents != null && money(d.total_cents, d.currency)].filter(Boolean).join(" · "), kind: ta("deals"), status: d.deal_status })),
       ]
     : [];
   const go = (to: string) => { setOpen(false); setQ(""); nav(to); };

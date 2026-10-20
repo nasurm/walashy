@@ -3,10 +3,11 @@ import { useParams } from "react-router";
 import { api } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { useAsync } from "../lib/useAsync";
-import { IconStar, IconVerified } from "../ui/icons";
-import { Empty, ErrorState, ListingCard, Loading, PageHeader, type ListingSummary } from "../ui/kit";
+import { IconCall, IconStar, IconVerified, IconWhatsApp } from "../ui/icons";
+import { Empty, ErrorState, ListingCard, Loading, PageHeader, TrustBadges, TrustLine, type ListingSummary, type Trust } from "../ui/kit";
 
-// Every seller's page: who they are, everything they have on sale, and what buyers said.
+// Every member's page: who they are, their track record on Walashy, what they have on sale, and what the
+// people they dealt with said (as a seller and as a buyer).
 
 type Seller = {
   id: string;
@@ -15,7 +16,9 @@ type Seller = {
   verified: boolean;
   memberSince: string;
   rating: { average: number | null; count: number };
-  reviews: { rating: number; body: string; createdAt: string; item: string }[];
+  trust: Trust;
+  contact: { whatsapp: boolean; calls: boolean };
+  reviews: { rating: number; body: string; createdAt: string; item: string; as: "seller" | "buyer"; by: string | null }[];
 };
 
 export function SellerPage() {
@@ -48,6 +51,14 @@ export function SellerPage() {
             ) : t("listing.noReviews")}
             {" · "}{t("listing.memberSince", { d: date(s.memberSince, { month: "short", year: "numeric" }) })}
           </span>
+          <span className="small"><TrustLine trust={s.trust} />{s.trust.purchases ? ` · ${t("trust.purchases", { n: s.trust.purchases })}` : ""}</span>
+          <TrustBadges trust={s.trust} />
+          {(s.contact.whatsapp || s.contact.calls) && (
+            <span className="tiny muted row" style={{ gap: 6 }}>
+              {s.contact.whatsapp && <><IconWhatsApp size={14} /> {t("contact.whatsappOk")}</>}
+              {s.contact.calls && <><IconCall size={14} /> {t("seller.takesCalls")}</>}
+            </span>
+          )}
         </div>
       </section>
 
@@ -76,7 +87,9 @@ export function SellerPage() {
               <li key={i}>
                 <span className="seller-stars" aria-label={t("seller.stars", { n: r.rating })}>{"★".repeat(r.rating)}<span className="muted">{"★".repeat(5 - r.rating)}</span></span>
                 {r.body && <p dir="auto">{r.body}</p>}
-                <span className="tiny muted" dir="auto">{r.item} · {date(r.createdAt, { month: "short", year: "numeric" })}</span>
+                <span className="tiny muted" dir="auto">
+                  {t(r.as === "seller" ? "seller.asSeller" : "seller.asBuyer")}{r.by ? ` · ${r.by}` : ""} · {r.item} · {date(r.createdAt, { month: "short", year: "numeric" })}
+                </span>
               </li>
             ))}
           </ul>

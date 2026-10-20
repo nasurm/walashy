@@ -272,7 +272,11 @@ export async function authRoutes(app: FastifyInstance) {
       one(
         db,
         `SELECT u.phone_last4, u.email_enc, u.city, u.created_at,
-           (SELECT count(*) FROM notifications n WHERE n.user_id = u.id AND n.read_at IS NULL) AS unread
+           (SELECT count(*) FROM notifications n WHERE n.user_id = u.id AND n.read_at IS NULL) AS unread,
+           -- Deals with messages this person hasn't read yet: the badge on the Deals tab.
+           (SELECT count(*) FROM conversations c WHERE (c.buyer_id = u.id OR c.seller_id = u.id) AND EXISTS (
+              SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.sender_id <> u.id
+                AND m.created_at > coalesce((SELECT last_read_at FROM conversation_reads r WHERE r.conversation_id = c.id AND r.user_id = u.id), 'epoch'))) AS unread_deals
          FROM users u WHERE u.id = $1`,
         [u.id],
       ),
@@ -290,6 +294,7 @@ export async function authRoutes(app: FastifyInstance) {
         sellerStatus: u.sellerStatus,
         locale: u.locale,
         unreadNotifications: extra.unread,
+        unreadDeals: extra.unread_deals,
         memberSince: extra.created_at,
       },
     };

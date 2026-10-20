@@ -44,22 +44,20 @@ async function main() {
     await signIn(mobile, "+966500001001"); // seller (seed)
     await shot("sell-hub", "/sell");
     await shot("sell-new", "/sell/new");
-    if (iphone) await shot("seller-offers", `/sell/${iphone.id}/offers`, { full: true, wait: ".card" });
+    if (iphone) await shot("listing-tools", `/sell/${iphone.id}/manage`, { full: true, wait: ".kpis" });
+    await shot("seller-deals", "/inbox?role=selling");
     const draft = await mobile.request.post(`${BASE}/api/listings`, { headers: { origin: BASE, "content-type": "application/json" }, data: { category: "phone", mode: "ai" } });
     const { id } = await draft.json();
     await shot("sell-about", `/sell/${id}`);
     await shot("sell-photos", `/sell/${id}?step=photos`);
-    await shot("sell-condition", `/sell/${id}?step=condition`);
+    await shot("sell-details", `/sell/${id}?step=details`);
     await mobile.request.delete(`${BASE}/api/listings/${id}`, { headers: { origin: BASE } });
     await mobile.clearCookies();
     await signIn(mobile, "+966500002001"); // buyer (seed)
-    if (iphone) {
-      await page.goto(`${BASE}/l/${iphone.id}`, { waitUntil: "networkidle" });
-      await page.getByRole("button", { name: locale === "ar" ? "أضف إلى السلة" : "Add to cart" }).click();
-    }
-    await shot("cart", "/cart", { wait: ".price" });
-    await shot("offer", `/offer/new?product=${iphone?.productId}`);
-    await shot("orders", "/orders?tab=offers");
+    await shot("deals", "/inbox");
+    const deals = await (await mobile.request.get(`${BASE}/api/conversations?state=all`)).json();
+    if (deals.conversations[0]) await shot("deal-room", `/inbox/${deals.conversations[0].id}`, { wait: ".next-step" });
+    await shot("saved", "/saved?tab=searches");
     await mobile.close();
   }
 

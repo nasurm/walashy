@@ -5,7 +5,7 @@ import { useI18n } from "../../lib/i18n";
 import type { MessageKey } from "../../lib/messages";
 import { useSession } from "../../lib/session";
 import { useAsync } from "../../lib/useAsync";
-import { AsyncButton, ErrorState, Grade, MoneyInput, Notice, useToast } from "../../ui/kit";
+import { ErrorState, Grade, MoneyInput, useToast } from "../../ui/kit";
 import { DataTable, Drawer, Facts, Pill, StatusFilter, shortId, useA, useReason, type Col } from "./ui";
 import { useAdminCounts } from "./nav";
 
@@ -13,7 +13,7 @@ import { useAdminCounts } from "./nav";
  * Drawer state lives in the URL (?open=id), so global search and links can open a record directly.
  * Opening adds a history entry, so the browser's Back button closes the panel instead of leaving the page.
  */
-function useOpen(): [string | null, (id: string | null) => void] {
+export function useOpen(): [string | null, (id: string | null) => void] {
   const [params, setParams] = useSearchParams();
   const loc = useLocation();
   const nav = useNavigate();
@@ -31,11 +31,11 @@ function useOpen(): [string | null, (id: string | null) => void] {
   };
   return [params.get("open"), set];
 }
-function useParam(key: string, fallback = ""): [string, (v: string) => void] {
+export function useParam(key: string, fallback = ""): [string, (v: string) => void] {
   const [params, setParams] = useSearchParams();
   return [params.get(key) ?? fallback, (v) => { const n = new URLSearchParams(params); if (v) n.set(key, v); else n.delete(key); setParams(n, { replace: true }); }];
 }
-const countBy = <T,>(rows: T[], f: (r: T) => string) => rows.reduce<Record<string, number>>((a, r) => { const k = f(r); a[k] = (a[k] ?? 0) + 1; return a; }, {});
+export const countBy = <T,>(rows: T[], f: (r: T) => string) => rows.reduce<Record<string, number>>((a, r) => { const k = f(r); a[k] = (a[k] ?? 0) + 1; return a; }, {});
 
 // ---------------------------------------------------------------------------
 // Moderation: report queue and seller verification
@@ -161,7 +161,7 @@ export function Moderation() {
 type ListingRow = {
   id: string; title: string; status: string; brand: string | null; model: string | null; condition: string | null; city: string | null; price_cents: number | null; currency: string;
   quantity_available: number; quantity_total: number; listing_mode: string; delivery_available: boolean; moderation_note: string | null; created_at: string; published_at: string | null;
-  seller_name: string; seller_id: string; seller_status: string; cover_url: string | null; open_reports: number; saves: number; sold: number;
+  seller_name: string; seller_id: string; seller_status: string; cover_url: string | null; open_reports: number; saves: number; views: number; deals: number; sold: number;
 };
 
 export function Listings() {
@@ -210,7 +210,7 @@ export function Listings() {
           exportName="listings"
           filters={
             <>
-              <StatusFilter value={st} options={["active", "paused", "sold_out", "removed", "draft"]} onChange={setSt} counts={countBy(all, (l) => l.status)} />
+              <StatusFilter value={st} options={["active", "reserved", "paused", "sold_out", "expired", "removed", "draft"]} onChange={setSt} counts={countBy(all, (l) => l.status)} />
               <select className="input sm" aria-label={ta("brand")} value={brand} onChange={(e) => setBrand(e.target.value)}>
                 <option value="">{ta("brand")}: {ta("all")}</option>
                 {brands.map((b) => <option key={b} value={b}>{b}</option>)}
@@ -237,7 +237,9 @@ export function Listings() {
             { key: "city", label: ta("city") },
             { key: "status", label: ta("status"), value: (l) => l.status, render: (l) => <Pill value={l.status} /> },
             { key: "open_reports", label: ta("reportsCol"), align: "end", value: (l) => l.open_reports, render: (l) => (l.open_reports ? <span className="text-bad">{l.open_reports}</span> : "0") },
+            { key: "views", label: ta("viewsCol"), align: "end" },
             { key: "saves", label: ta("saves"), align: "end" },
+            { key: "deals", label: ta("deals"), align: "end" },
             { key: "sold", label: ta("sold"), align: "end" },
             { key: "created_at", label: ta("created"), value: (l) => l.created_at, render: (l) => when(l.created_at), nowrap: true, hidden: true },
           ]}
@@ -257,8 +259,10 @@ export function Listings() {
               [ta("qty"), `${num(current.quantity_available)} / ${num(current.quantity_total)}`],
               [ta("seller"), <Link key="s" to={`/admin/users?open=${current.seller_id}`}>{current.seller_name}</Link>],
               [ta("city"), current.city],
-              [ta("sold"), num(current.sold)],
+              [ta("viewsCol"), num(current.views)],
               [ta("saves"), num(current.saves)],
+              [ta("deals"), <Link key="d" to={`/admin/deals?listing=${current.id}`}>{num(current.deals)}</Link>],
+              [ta("sold"), num(current.sold)],
               [ta("reportsCol"), num(current.open_reports)],
               [ta("created"), when(current.created_at)],
               ...(current.moderation_note ? [[ta("reason"), current.moderation_note] as [string, string]] : []),
@@ -279,7 +283,7 @@ export function Listings() {
 // ---------------------------------------------------------------------------
 // Products: new (retail) prices that drive "save X%"
 // ---------------------------------------------------------------------------
-type ProductRow = { id: string; brand: string; model: string; storage_gb: number | null; new_price_cents: number | null; active_listings: number; lowest_ask_cents: number | null; best_offer_cents: number | null; active_offers: number };
+type ProductRow = { id: string; brand: string; model: string; storage_gb: number | null; new_price_cents: number | null; active_listings: number; lowest_ask_cents: number | null; completed_deals: number; avg_good_deal_cents: number | null };
 
 export function Products() {
   const { ta, money } = useA();
@@ -326,8 +330,8 @@ export function Products() {
             { key: "lowest_ask_cents", label: ta("lowestAsk"), align: "end", value: (p) => p.lowest_ask_cents, render: (p) => money(p.lowest_ask_cents, data!.currency) },
             { key: "savings", label: ta("savings"), align: "end", value: (p) => savings(p), render: (p) => (savings(p) != null ? <span className="save">{savings(p)}%</span> : "—") },
             { key: "active_listings", label: ta("activeListings"), align: "end" },
-            { key: "active_offers", label: ta("activeOffers"), align: "end" },
-            { key: "best_offer_cents", label: ta("bestOffer"), align: "end", value: (p) => p.best_offer_cents, render: (p) => money(p.best_offer_cents, data!.currency) },
+            { key: "completed_deals", label: ta("completedDeals"), align: "end" },
+            { key: "avg_good_deal_cents", label: ta("avgGoodDeal"), align: "end", value: (p) => p.avg_good_deal_cents, render: (p) => money(p.avg_good_deal_cents, data!.currency) },
           ]}
         />
       </section>
@@ -416,6 +420,11 @@ function UserDrawer({ id, onClose, onChanged }: { id: string | null; onClose: ()
             {u.has_phone && <span className="pill ltr">{ta("phone")} •••{u.phone_last4}</span>}
             {u.has_email && <span className="pill">{ta("email")}</span>}
           </div>
+          <div className="row wrap" role="group" aria-label={ta("contactPrefs")}>
+            <span className="small muted">{ta("contactPrefs")}:</span>
+            <span className={`pill${u.contact_whatsapp ? " good" : ""}`}>{ta("whatsapp")}: {ta(u.contact_whatsapp ? "on" : "off")}</span>
+            <span className={`pill${u.contact_calls ? " good" : ""}`}>{ta("calls")}: {ta(u.contact_calls ? "on" : "off")}</span>
+          </div>
           <div className="kpi-grid small">
             <div className="kpi-tile"><span className="label">{ta("soldTotal")}</span><b>{money(Number(u.sold_cents))}</b></div>
             <div className="kpi-tile"><span className="label">{ta("boughtTotal")}</span><b>{money(Number(u.bought_cents))}</b></div>
@@ -436,7 +445,7 @@ function UserDrawer({ id, onClose, onChanged }: { id: string | null; onClose: ()
             )}
           </div>
           <div className="seg" role="tablist">
-            {(["listings", "orders", "offers", "reports", "audit"] as const).map((k) => (
+            {(["listings", "deals", "reports", "audit"] as const).map((k) => (
               <button key={k} role="tab" aria-selected={tab === k} aria-pressed={tab === k} onClick={() => setTab(k)}>
                 {ta(k === "reports" ? "reportsCol" : k)} <span className="seg-count">{data[k].length}</span>
               </button>
@@ -448,19 +457,14 @@ function UserDrawer({ id, onClose, onChanged }: { id: string | null; onClose: ()
             { key: "price_cents", label: ta("price"), align: "end", render: (r: any) => money(r.price_cents, r.currency) },
             { key: "quantity_available", label: ta("qty"), align: "end" },
           ]} />}
-          {tab === "orders" && <DataTable id="u-orders" persist={false} rows={data.orders} rowKey={(r: any) => r.id} columns={[
-            { key: "id", label: "#", render: (r: any) => <Link to={`/admin/orders?open=${r.id}`}>#{shortId(r.id)}</Link> },
+          {tab === "deals" && <DataTable id="u-deals" persist={false} rows={data.deals} rowKey={(r: any) => r.id} columns={[
+            { key: "id", label: "#", render: (r: any) => <Link to={`/admin/deals?open=${r.id}`}>#{shortId(r.id)}</Link> },
             { key: "role", label: ta("role"), value: (r: any) => (r.role === "buyer" ? ta("asBuyer") : ta("asSeller")) },
             { key: "items", label: ta("items") },
-            { key: "total_cents", label: ta("total"), align: "end", value: (r: any) => r.total_cents, render: (r: any) => money(r.total_cents, r.currency) },
-            { key: "status", label: ta("status"), render: (r: any) => <Pill value={r.status} /> },
+            { key: "source", label: ta("source"), value: (r: any) => status(r.source) },
+            { key: "total_cents", label: ta("agreedPrice"), align: "end", value: (r: any) => r.total_cents, render: (r: any) => money(r.total_cents, r.currency) },
+            { key: "status", label: ta("status"), value: (r: any) => status(r.status), render: (r: any) => <Pill value={r.status} /> },
             { key: "created_at", label: ta("date"), render: (r: any) => when(r.created_at), value: (r: any) => r.created_at },
-          ]} />}
-          {tab === "offers" && <DataTable id="u-offers" persist={false} rows={data.offers} rowKey={(r: any) => r.id} columns={[
-            { key: "product", label: ta("product") },
-            { key: "quantity", label: ta("qty"), align: "end" },
-            { key: "unit_price_cents", label: ta("price"), align: "end", render: (r: any) => money(r.unit_price_cents, r.currency) },
-            { key: "status", label: ta("status"), render: (r: any) => <Pill value={r.status} /> },
           ]} />}
           {tab === "reports" && <DataTable id="u-reports" persist={false} rows={data.reports} rowKey={(r: any) => r.id} columns={[
             { key: "direction", label: ta("type"), value: (r: any) => (r.direction === "by" ? ta("reportsBy") : ta("reportsAgainst")) },
@@ -473,169 +477,9 @@ function UserDrawer({ id, onClose, onChanged }: { id: string | null; onClose: ()
             { key: "action", label: ta("action"), render: (r: any) => <code className="ltr">{r.action}</code> },
             { key: "actor_name", label: ta("actor"), value: (r: any) => r.actor_name ?? status(r.actor_type) },
           ]} />}
-          <p className="tiny muted">{num(data.listings.length)} · {num(data.orders.length)}</p>
+          <p className="tiny muted">{num(data.listings.length)} · {num(data.deals.length)}</p>
         </div>
       )}
     </Drawer>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Orders: filters, detail drawer with refund
-// ---------------------------------------------------------------------------
-type OrderRow = { id: string; status: string; fulfillment: string; subtotal_cents: number; delivery_fee_cents: number; platform_fee_cents: number; seller_net_cents: number; currency: string; created_at: string; paid_at: string | null; from_offer: boolean; buyer_name: string; seller_name: string; items: string; refunded_cents: number };
-
-export function Orders() {
-  const { ta, money, when, status } = useA();
-  const { me } = useSession();
-  const toast = useToast();
-  const [st, setSt] = useParam("status");
-  const [open, setOpen] = useOpen();
-  const { data, error, loading, reload } = useAsync(() => api<{ orders: OrderRow[]; total?: number }>("/api/admin/orders"), []);
-  if (error) return <ErrorState error={error} onRetry={reload} />;
-  const all = data?.orders ?? [];
-  const rows = all.filter((o) => !st || o.status === st);
-  const current = all.find((o) => o.id === open);
-  const finance = me?.staffRole === "finance" || me?.staffRole === "admin";
-  const total = (o: OrderRow) => o.subtotal_cents + o.delivery_fee_cents;
-  return (
-    <div className="admin-page">
-      <div className="admin-head"><h1>{ta("orders")}</h1></div>
-      <section className="panel">
-        <DataTable
-          id="orders"
-          rows={rows}
-          total={!st ? data?.total : undefined}
-          loading={loading}
-          rowKey={(o) => o.id}
-          onRow={(o) => setOpen(o.id)}
-          exportName="orders"
-          initialSort={{ key: "created_at", dir: -1 }}
-          filters={<StatusFilter value={st} options={["pending_payment", "paid", "shipped", "ready_for_pickup", "completed", "refunded", "disputed", "cancelled"]} onChange={setSt} counts={countBy(all, (o) => o.status)} />}
-          columns={[
-            { key: "id", label: "#", value: (o) => o.id, render: (o) => <code className="ltr">#{shortId(o.id)}</code> },
-            { key: "created_at", label: ta("date"), value: (o) => o.created_at, render: (o) => when(o.created_at), nowrap: true },
-            { key: "items", label: ta("items") },
-            { key: "buyer_name", label: ta("buyer") },
-            { key: "seller_name", label: ta("seller") },
-            { key: "total", label: ta("total"), align: "end", value: (o) => total(o), render: (o) => money(total(o), o.currency) },
-            { key: "platform_fee_cents", label: ta("fee"), align: "end", value: (o) => o.platform_fee_cents, render: (o) => money(o.platform_fee_cents, o.currency) },
-            { key: "refunded_cents", label: ta("refunded"), align: "end", value: (o) => o.refunded_cents, render: (o) => (o.refunded_cents ? money(o.refunded_cents, o.currency) : "—") },
-            { key: "fulfillment", label: ta("mode"), value: (o) => status(o.fulfillment), hidden: true },
-            { key: "status", label: ta("status"), value: (o) => status(o.status), render: (o) => <Pill value={o.status} /> },
-          ]}
-        />
-      </section>
-      <Drawer open={!!current} title={current ? `#${shortId(current.id)}` : ""} onClose={() => setOpen(null)}>
-        {current && (
-          <div className="stack-lg">
-            <div className="row wrap"><Pill value={current.status} /><Pill value={current.fulfillment} />{current.from_offer && <span className="pill">{ta("offers")}</span>}</div>
-            <Facts items={[
-              [ta("items"), current.items],
-              [ta("buyer"), current.buyer_name],
-              [ta("seller"), current.seller_name],
-              [ta("total"), money(total(current), current.currency)],
-              [ta("fee"), money(current.platform_fee_cents, current.currency)],
-              [ta("net"), money(current.seller_net_cents, current.currency)],
-              [ta("refunded"), money(current.refunded_cents, current.currency)],
-              [ta("created"), when(current.created_at)],
-              ["ID", <code key="i" className="ltr">{current.id}</code>],
-            ]} />
-            {!finance && <Notice>{ta("financeOnly")}</Notice>}
-            {finance && ["paid", "shipped", "ready_for_pickup", "completed", "disputed"].includes(current.status) && total(current) - current.refunded_cents > 0 && (
-              <RefundForm order={current} max={total(current) - current.refunded_cents} onDone={() => { toast(ta("saved")); reload(); }} />
-            )}
-          </div>
-        )}
-      </Drawer>
-    </div>
-  );
-}
-
-function RefundForm({ order, max, onDone }: { order: OrderRow; max: number; onDone: () => void }) {
-  const { ta, money } = useA();
-  const { money: mode } = useAdminCounts();
-  const manual = !!mode?.manualRefunds; // e.g. Paylink: refund in its dashboard first, then record it here
-  const [amount, setAmount] = useState<number | null>(max);
-  const [reason, setReason] = useState("");
-  const [reference, setReference] = useState("");
-  const [err, setErr] = useState<string | null>(null);
-  return (
-    <section className="refund-box stack">
-      <h3>{manual ? ta("recordRefund") : ta("refund")}</h3>
-      {manual && (
-        <ol className="steps-list small">
-          <li>{ta("refundStep1", { provider: mode!.provider })} {mode!.provider === "paylink" && <a href="https://my.paylink.sa" target="_blank" rel="noreferrer">my.paylink.sa</a>}</li>
-          <li>{ta("refundStep2")}</li>
-        </ol>
-      )}
-      <label className="field"><span className="label">{ta("amount")} <span className="muted">({ta("refundMax", { p: money(max, order.currency) })})</span></span>
-        <MoneyInput value={amount} onChange={setAmount} currency={order.currency} invalid={!!amount && amount > max} />
-      </label>
-      <label className="field"><span className="label">{ta("reasonPrompt")}</span>
-        <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} dir="auto" />
-      </label>
-      {manual && (
-        <label className="field"><span className="label">{ta("refundRefOptional")}</span>
-          <input className="input" value={reference} onChange={(e) => setReference(e.target.value)} dir="ltr" placeholder={ta("refundRefHint")} />
-        </label>
-      )}
-      {err && <div className="small text-bad" role="alert">{err}</div>}
-      <AsyncButton className="btn danger" disabled={!amount || amount > max || reason.trim().length < 3} onClick={async () => {
-        setErr(null);
-        try {
-          await api(`/api/admin/orders/${order.id}/refund`, { body: { amountCents: amount, reason: reason.trim(), ...(manual && reference.trim() ? { reference: reference.trim() } : {}) } });
-          onDone();
-        } catch (e) {
-          setErr((e as ApiError).message);
-        }
-      }}>
-        {manual ? (reference.trim() ? ta("recordRefund") : ta("recordRefundLater")) : ta("refund")} {amount ? money(amount, order.currency) : ""}
-      </AsyncButton>
-    </section>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Offers
-// ---------------------------------------------------------------------------
-type OfferRow = { id: string; status: string; quantity: number; unit_price_cents: number; currency: string; min_condition: string; delivery_mode: string; city: string; expires_at: string; created_at: string; accepted_by: string | null; product: string; buyer_name: string };
-
-export function Offers() {
-  const { ta, money, when, status } = useA();
-  const { t } = useI18n();
-  const [st, setSt] = useParam("status");
-  const { data, error, loading, reload } = useAsync(() => api<{ offers: OfferRow[]; total?: number }>("/api/admin/offers"), []);
-  if (error) return <ErrorState error={error} onRetry={reload} />;
-  const all = data?.offers ?? [];
-  const rows = all.filter((o) => !st || o.status === st);
-  return (
-    <div className="admin-page">
-      <div className="admin-head"><h1>{ta("offers")}</h1></div>
-      <section className="panel">
-        <DataTable
-          id="offers"
-          rows={rows}
-          total={!st ? data?.total : undefined}
-          loading={loading}
-          rowKey={(o) => o.id}
-          exportName="offers"
-          filters={<StatusFilter value={st} options={["active", "pending_authorization", "accepted", "fulfilled", "expired", "cancelled"]} onChange={setSt} counts={countBy(all, (o) => o.status)} />}
-          columns={[
-            { key: "product", label: ta("product") },
-            { key: "buyer_name", label: ta("buyer") },
-            { key: "quantity", label: ta("qty"), align: "end" },
-            { key: "unit_price_cents", label: ta("price"), align: "end", value: (o) => o.unit_price_cents, render: (o) => money(o.unit_price_cents, o.currency) },
-            { key: "total", label: ta("total"), align: "end", value: (o) => o.unit_price_cents * o.quantity, render: (o) => money(o.unit_price_cents * o.quantity, o.currency) },
-            { key: "min_condition", label: ta("minCondition"), value: (o) => t(("cond." + o.min_condition) as MessageKey), render: (o) => <span className="row nowrap" style={{ gap: 6 }}><Grade c={o.min_condition} />{t(("cond." + o.min_condition) as MessageKey)}</span> },
-            { key: "delivery_mode", label: ta("mode"), value: (o) => status(o.delivery_mode) },
-            { key: "city", label: ta("city") },
-            { key: "status", label: ta("status"), value: (o) => status(o.status), render: (o) => <Pill value={o.status} /> },
-            { key: "expires_at", label: ta("expires"), value: (o) => o.expires_at, render: (o) => when(o.expires_at), nowrap: true },
-            { key: "created_at", label: ta("created"), value: (o) => o.created_at, render: (o) => when(o.created_at), hidden: true },
-          ]}
-        />
-      </section>
-    </div>
   );
 }

@@ -10,19 +10,19 @@ import { DataTable, Kpi, Pill, RangePicker, useA, useRange } from "./ui";
 import { AIconRefresh } from "./icons";
 import type { AKey } from "./strings";
 
-export type Kpis = { gmv_cents: number; fees_cents: number; orders: number; buyers: number; refunds_cents: number; new_users: number; new_listings: number; offers: number; offers_accepted: number };
+export type Kpis = { value_cents: number; completed: number; deals: number; cancelled: number; buyers: number; reveals: number; views: number; new_users: number; new_listings: number };
 export type Analytics = {
   range: { from: string; to: string; interval: "day" | "week" | "month" };
   currency: string;
   current: Kpis;
   previous: Kpis;
-  series: { bucket: string; gmv_cents: number; orders: number; fees_cents: number; new_users: number; new_listings: number; offers: number }[];
-  topBrands: { brand: string; orders: number; units: number; gmv_cents: number }[];
-  topProducts: { product: string; orders: number; units: number; gmv_cents: number }[];
-  topSellers: { id: string; display_name: string; seller_status: string; orders: number; gmv_cents: number; rating: number | null }[];
-  byCity: { city: string; orders: number; gmv_cents: number }[];
-  ordersByStatus: { status: string; n: number }[];
-  fulfillment: { fulfillment: string; n: number }[];
+  series: { bucket: string; value_cents: number; completed: number; deals: number; new_users: number; new_listings: number; reveals: number }[];
+  topBrands: { brand: string; deals: number; units: number; value_cents: number }[];
+  topProducts: { product: string; deals: number; units: number; value_cents: number }[];
+  topSellers: { id: string; display_name: string; seller_status: string; deals: number; value_cents: number; rating: number | null }[];
+  byCity: { city: string; deals: number; value_cents: number }[];
+  dealsByStatus: { status: string; n: number }[];
+  channels: { source: string; n: number }[];
   inventory: { brand: string; listings: number; units: number; min_price_cents: number; avg_price_cents: number }[];
   byCondition: { condition: string; n: number }[];
   attention: Record<string, number>;
@@ -39,19 +39,19 @@ export function useBucketLabel() {
 }
 
 const METRICS = [
-  ["gmv_cents", "gmv", true],
-  ["orders", "ordersCount", false],
-  ["fees_cents", "revenue", true],
+  ["value_cents", "dealValueShort", true],
+  ["completed", "completedDeals", false],
+  ["deals", "dealsStarted", false],
+  ["reveals", "reveals", false],
   ["new_users", "newUsers", false],
   ["new_listings", "newListings", false],
-  ["offers", "offersPlaced", false],
 ] as const;
 
 export function Dashboard() {
   const { ta, money, moneyCompact, num, status } = useA();
   const { t } = useI18n();
   const [range, setRange] = useRange("90d");
-  const [metric, setMetric] = useState<(typeof METRICS)[number][0]>("gmv_cents");
+  const [metric, setMetric] = useState<(typeof METRICS)[number][0]>("value_cents");
   const { data, error, loading, reload } = useAnalytics(range.query);
   const bucketLabel = useBucketLabel();
   const { relative } = useI18n();
@@ -68,17 +68,18 @@ export function Dashboard() {
   const d = data;
   const cur = d?.current;
   const prev = d?.previous;
-  const aov = (k?: Kpis) => (k && k.orders ? Math.round(Number(k.gmv_cents) / k.orders) : 0);
-  const rate = (k?: Kpis) => (k && k.offers ? Math.round((k.offers_accepted / k.offers) * 100) : 0);
+  const rate = (k?: Kpis) => (k && k.deals ? Math.round((k.completed / k.deals) * 100) : 0);
+  /** A count tile with its comparison against the previous period. */
+  const countKpi = (label: AKey, k: keyof Kpis, upIsGood = true) => (
+    <Kpi label={ta(label)} value={cur ? num(Number(cur[k])) : "—"} current={cur ? Number(cur[k]) : undefined} previous={prev ? Number(prev[k]) : undefined} prevLabel={prev ? num(Number(prev[k])) : undefined} upIsGood={upIsGood} />
+  );
   const isMoney = METRICS.find((m) => m[0] === metric)![2];
   const fmt = (v: number) => (isMoney ? moneyCompact(v) : num(v));
   const att = d?.attention ?? {};
   const queue: [AKey, number, string, "bad" | "warn"][] = [
     ["openReports", att.open_reports, "/admin/moderation", "bad"],
     ["pendingVerifications", att.pending_verifications, "/admin/moderation?tab=verify", "warn"],
-    ["openDisputes", att.open_disputes, "/admin/finance?tab=disputes", "bad"],
-    ["lateShipments", att.late_shipments, "/admin/orders?status=paid", "warn"],
-    ["pendingPayouts", att.pending_payouts, "/admin/finance?tab=payouts", "warn"],
+    ["unconfirmedHandovers", att.unconfirmed_handovers, "/admin/deals?flag=1", "warn"],
     ["failedJobs", att.failed_jobs, "/admin/system", "bad"],
   ];
   const needs = queue.filter(([, n]) => n > 0);
@@ -103,15 +104,16 @@ export function Dashboard() {
       </section>
 
       <section className="kpi-grid" aria-label={ta("dashboard")}>
-        <Kpi hero label={ta("gmv")} value={cur ? moneyCompact(Number(cur.gmv_cents)) : "—"} current={Number(cur?.gmv_cents ?? 0)} previous={prev ? Number(prev.gmv_cents) : undefined} prevLabel={prev ? moneyCompact(Number(prev.gmv_cents)) : undefined} />
-        <Kpi label={ta("revenue")} value={cur ? moneyCompact(Number(cur.fees_cents)) : "—"} current={Number(cur?.fees_cents ?? 0)} previous={prev ? Number(prev.fees_cents) : undefined} prevLabel={prev ? moneyCompact(Number(prev.fees_cents)) : undefined} />
-        <Kpi label={ta("ordersCount")} value={cur ? num(cur.orders) : "—"} current={cur?.orders} previous={prev?.orders} prevLabel={prev ? num(prev.orders) : undefined} />
-        <Kpi label={ta("buyers")} value={cur ? num(cur.buyers) : "—"} current={cur?.buyers} previous={prev?.buyers} prevLabel={prev ? num(prev.buyers) : undefined} />
-        <Kpi label={ta("aov")} value={cur ? money(aov(cur)) : "—"} current={aov(cur)} previous={prev ? aov(prev) : undefined} prevLabel={prev ? money(aov(prev)) : undefined} />
-        <Kpi label={ta("newUsers")} value={cur ? num(cur.new_users) : "—"} current={cur?.new_users} previous={prev?.new_users} prevLabel={prev ? num(prev.new_users) : undefined} />
-        <Kpi label={ta("newListings")} value={cur ? num(cur.new_listings) : "—"} current={cur?.new_listings} previous={prev?.new_listings} prevLabel={prev ? num(prev.new_listings) : undefined} />
-        <Kpi label={ta("acceptRate")} value={cur ? `${rate(cur)}%` : "—"} current={rate(cur)} previous={prev ? rate(prev) : undefined} prevLabel={prev ? `${rate(prev)}%` : undefined} />
-        <Kpi label={ta("refunds")} value={cur ? money(Number(cur.refunds_cents)) : "—"} current={Number(cur?.refunds_cents ?? 0)} previous={prev ? Number(prev.refunds_cents) : undefined} prevLabel={prev ? money(Number(prev.refunds_cents)) : undefined} upIsGood={false} />
+        <Kpi hero label={ta("dealValue")} value={cur ? moneyCompact(Number(cur.value_cents)) : "—"} current={Number(cur?.value_cents ?? 0)} previous={prev ? Number(prev.value_cents) : undefined} prevLabel={prev ? moneyCompact(Number(prev.value_cents)) : undefined} hint={ta("dealValueHint")} />
+        {countKpi("completedDeals", "completed")}
+        {countKpi("dealsStarted", "deals")}
+        <Kpi label={ta("completionRate")} value={cur ? `${rate(cur)}%` : "—"} current={rate(cur)} previous={prev ? rate(prev) : undefined} prevLabel={prev ? `${rate(prev)}%` : undefined} />
+        {countKpi("reveals", "reveals")}
+        {countKpi("views", "views")}
+        {countKpi("buyers", "buyers")}
+        {countKpi("newUsers", "new_users")}
+        {countKpi("newListings", "new_listings")}
+        {countKpi("cancelledDeals", "cancelled", false)}
       </section>
 
       <section className="panel" aria-labelledby="trend">
@@ -135,20 +137,24 @@ export function Dashboard() {
 
       <div className="panel-grid">
         <section className="panel" aria-labelledby="obs">
-          <div className="panel-head"><h2 id="obs">{ta("ordersByStatus")}</h2></div>
-          <BarList items={(d?.ordersByStatus ?? []).map((r) => ({ key: r.status, label: status(r.status), value: r.n }))} format={num} />
+          <div className="panel-head"><h2 id="obs">{ta("dealsByStatus")}</h2><Link className="link small" to="/admin/deals">{ta("deals")}</Link></div>
+          <BarList items={(d?.dealsByStatus ?? []).map((r) => ({ key: r.status, label: status(r.status), value: r.n }))} format={num} />
+        </section>
+        <section className="panel" aria-labelledby="ch">
+          <div className="panel-head"><h2 id="ch">{ta("channels")}</h2></div>
+          <BarList items={(d?.channels ?? []).map((r) => ({ key: r.source, label: status(r.source), value: r.n }))} format={num} />
         </section>
         <section className="panel" aria-labelledby="tb">
           <div className="panel-head"><h2 id="tb">{ta("topBrands")}</h2></div>
-          <BarList items={(d?.topBrands ?? []).map((r) => ({ key: r.brand, label: r.brand, sub: `${num(r.units)} ${ta("units")}`, value: Number(r.gmv_cents) }))} format={(v) => moneyCompact(v)} />
+          <BarList items={(d?.topBrands ?? []).map((r) => ({ key: r.brand, label: r.brand, sub: `${num(r.deals)} ${ta("deals")} · ${num(r.units)} ${ta("units")}`, value: Number(r.value_cents) }))} format={(v) => moneyCompact(v)} />
         </section>
         <section className="panel" aria-labelledby="tp">
           <div className="panel-head"><h2 id="tp">{ta("topProducts")}</h2></div>
-          <BarList items={(d?.topProducts ?? []).map((r) => ({ key: r.product, label: r.product, value: Number(r.gmv_cents) }))} format={(v) => moneyCompact(v)} />
+          <BarList items={(d?.topProducts ?? []).map((r) => ({ key: r.product, label: r.product, sub: `${num(r.deals)} ${ta("deals")}`, value: Number(r.value_cents) }))} format={(v) => moneyCompact(v)} />
         </section>
         <section className="panel" aria-labelledby="bc">
           <div className="panel-head"><h2 id="bc">{ta("byCity")}</h2></div>
-          <BarList items={(d?.byCity ?? []).map((r) => ({ key: r.city, label: r.city, sub: `${num(r.orders)} ${ta("ordersCount")}`, value: Number(r.gmv_cents) }))} format={(v) => moneyCompact(v)} />
+          <BarList items={(d?.byCity ?? []).map((r) => ({ key: r.city, label: r.city, sub: `${num(r.deals)} ${ta("deals")}`, value: Number(r.value_cents) }))} format={(v) => moneyCompact(v)} />
         </section>
         <section className="panel" aria-labelledby="inv">
           <div className="panel-head"><h2 id="inv">{ta("inventory")}</h2><span className="pill">{ta("snapshotNow")}</span></div>
@@ -169,12 +175,12 @@ export function Dashboard() {
           columns={[
             { key: "display_name", label: ta("seller"), render: (r) => <Link to={`/admin/users?open=${r.id}`} onClick={(e) => e.stopPropagation()}>{r.display_name}</Link>, value: (r) => r.display_name },
             { key: "seller_status", label: ta("status"), render: (r) => <Pill value={r.seller_status} /> },
-            { key: "orders", label: ta("ordersCount"), align: "end", value: (r) => r.orders },
-            { key: "gmv_cents", label: ta("gmv"), align: "end", value: (r) => Number(r.gmv_cents), render: (r) => money(Number(r.gmv_cents)) },
+            { key: "deals", label: ta("completedDeals"), align: "end", value: (r) => r.deals },
+            { key: "value_cents", label: ta("dealValueShort"), align: "end", value: (r) => Number(r.value_cents), render: (r) => money(Number(r.value_cents)) },
             { key: "rating", label: ta("rating"), align: "end", value: (r) => r.rating ?? null, render: (r) => (r.rating ? `★ ${r.rating}` : "—") },
           ]}
           exportName="top-sellers"
-          initialSort={{ key: "gmv_cents", dir: -1 }}
+          initialSort={{ key: "value_cents", dir: -1 }}
         />
       </section>
     </div>

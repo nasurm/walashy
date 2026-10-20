@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { api } from "../lib/api";
-import { useCart } from "../lib/cart";
+import { api, ApiError } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
 import { useRequireAuth, useSession } from "../lib/session";
 import { useAsync } from "../lib/useAsync";
-import { IconChat, IconFlag, IconNext, IconShield, IconStore, IconTag, IconTruck, IconVerified } from "../ui/icons";
-import { AsyncButton, ConfirmDialog, Grade, GradeGuide, ErrorState, HeartButton, Loading, QtyStepper, SpecList, useToast, type PublicSpec } from "../ui/kit";
+import { IconCall, IconChat, IconChecklist, IconFlag, IconNext, IconShare, IconShield, IconStore, IconTruck, IconVerified, IconWhatsApp, IconX } from "../ui/icons";
+import {
+  AsyncButton, ConfirmDialog, Grade, GradeGuide, ErrorState, HeartButton, Loading, MoneyInput, Notice, PriceGuideBar, SpecList, TrustBadges, TrustLine, VerdictTag, useToast,
+  type PriceGuide, type PublicSpec, type Trust, type Verdict,
+} from "../ui/kit";
 
 type Other = { id: string; priceCents: number; currency: string; condition: string; city: string; deliveryAvailable: boolean; seller: { displayName: string; verified: boolean }; coverUrl: string | null };
 type Detail = {
@@ -23,6 +25,8 @@ type Detail = {
   accessories: string[];
   description: string;
   priceCents: number;
+  wasCents: number | null;
+  negotiable: boolean;
   newPriceCents: number | null;
   savingsPct: number | null;
   currency: string;
@@ -34,54 +38,61 @@ type Detail = {
   deliveryDays: number;
   aiAssisted: boolean;
   photos: { id: string; url: string; thumbUrl: string; view: string }[];
-  seller: { id: string; displayName: string; verified: boolean; city: string; memberSince: string; rating: { average: number | null; count: number } };
-  bestOfferCents: number | null;
-  offerCount: number;
+  seller: { id: string; displayName: string; verified: boolean; city: string; memberSince: string; rating: { average: number | null; count: number }; trust: Trust };
+  contact: { chat: boolean; whatsapp: boolean; calls: boolean };
+  priceGuide: PriceGuide | null;
+  priceVerdict: Verdict | null;
+  viewCount: number;
   otherSellers: Other[];
 };
+type Mine = { favorite: boolean; isOwner: boolean; deal: { id: string; status: string } | null };
+type Reveal = { method: "whatsapp" | "call"; phone: string; numberVerified: boolean; whatsappUrl: string | null; telUrl: string | null; dealId: string };
 
 const PICKER_CONDITIONS = ["new", "like_new", "good", "fair"] as const;
 
 export function ListingPage() {
   const { id } = useParams();
-  const { t, money, date } = useI18n();
+  const { t, money } = useI18n();
   const { me } = useSession();
   const requireAuth = useRequireAuth();
   const nav = useNavigate();
   const toast = useToast();
-  const cart = useCart();
   const { data: l, error, loading, reload } = useAsync(() => api<Detail>(`/api/catalog/listings/${id}`), [id]);
-  const mine = useAsync(() => api<{ favorite: boolean; isOwner: boolean }>(`/api/catalog/listings/${id}/me`), [id, me?.id]);
-  const [qty, setQty] = useState(1);
-  const [fulfillment, setFulfillment] = useState<"pickup" | "delivery" | null>(null);
+  const mine = useAsync(() => api<Mine>(`/api/catalog/listings/${id}/me`), [id, me?.id]);
   const [photoIdx, setPhotoIdx] = useState(0);
   const [reporting, setReporting] = useState(false);
   const [reason, setReason] = useState("scam");
   const [details, setDetails] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [called, setCalled] = useState<Reveal | null>(null);
+  const [contactError, setContactError] = useState<string | null>(null);
   const gallery = useRef<HTMLDivElement>(null);
+  const safety = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     if (l) document.title = `${l.title} · Walashy`;
   }, [l]);
-  // Room at the bottom of the page for the pinned buy bar on phones.
+  // Room at the bottom of the page for the pinned contact bar on phones.
   useEffect(() => {
     document.body.classList.add("has-buybar");
     return () => document.body.classList.remove("has-buybar");
   }, []);
   useEffect(() => {
-    setQty(1);
-    setFulfillment(null);
     setPhotoIdx(0);
+    setCalled(null);
+    setContactError(null);
+    // Counts once per visitor per day on the server; the seller's own visits never count.
+    if (id) api(`/api/listings/${id}/track`, { body: { kind: "view" } }).catch(() => {});
   }, [id]);
 
   if (loading && !l) return <Loading />;
   if (error || !l) return <ErrorState error={error} onRetry={reload} />;
 
-  const how = fulfillment ?? (l.deliveryAvailable ? "delivery" : "pickup");
-  const total = l.priceCents * qty + (how === "delivery" ? l.deliveryFeeCents : 0);
-  const soldOut = l.status === "sold_out" || l.quantityAvailable === 0;
+  const soldOut = l.status === "sold_out" || l.quantityAvailable === 0 && l.status !== "reserved";
+  const reserved = l.status === "reserved";
   const isOwner = mine.data?.isOwner;
-  const canBuy = !soldOut && !isOwner;
+  const deal = mine.data?.deal;
+  const canContact = !isOwner && !soldOut;
   const battery = l.specs.find((s) => s.key === "battery_health")?.value;
 
   // Condition picker: this phone from every seller, cheapest price per condition.
@@ -94,13 +105,42 @@ export function ListingPage() {
   const pickerConditions = PICKER_CONDITIONS.filter((c) => c !== "new" || byCondition.has("new"));
   if (!pickerConditions.includes(l.condition as (typeof PICKER_CONDITIONS)[number])) pickerConditions.push(l.condition as (typeof PICKER_CONDITIONS)[number]);
 
-  const addToCart = () => {
-    cart.add({
-      listingId: l.id, title: l.title, priceCents: l.priceCents, currency: l.currency, quantity: qty, maxQuantity: l.quantityAvailable,
-      fulfillment: how, pickupAvailable: l.pickupAvailable, deliveryAvailable: l.deliveryAvailable, coverUrl: l.photos[0]?.thumbUrl ?? null,
-    });
+  const openDeal = deal && ["open", "agreed", "reserved"].includes(deal.status);
+  const startChat = () => requireAuth(() => (openDeal ? nav(`/inbox/${deal!.id}`) : setAsking(true)));
+
+  // WhatsApp and calls: the number is fetched only when tapped, and the tap is what opens a tracked deal.
+  const reveal = async (method: "whatsapp" | "call") => {
+    if (!requireAuth()) return;
+    setContactError(null);
+    // Open the WhatsApp tab during the tap itself, so pop-up blockers allow it; it's pointed at WhatsApp below.
+    const tab = method === "whatsapp" ? window.open("", "_blank") : null;
+    try {
+      const r = await api<Reveal>(`/api/listings/${l.id}/contact`, { body: { method } });
+      if (method === "whatsapp" && r.whatsappUrl) {
+        if (tab) tab.location.href = r.whatsappUrl;
+        else window.location.href = r.whatsappUrl;
+      } else setCalled(r);
+      mine.reload();
+    } catch (e) {
+      tab?.close();
+      setContactError((e as ApiError).message);
+    }
   };
-  const buyNow = () => requireAuth(() => { addToCart(); nav("/cart"); });
+
+  const share = async () => {
+    const url = `${window.location.origin}/l/${l.id}`;
+    api(`/api/listings/${l.id}/track`, { body: { kind: "share" } }).catch(() => {});
+    try {
+      if (navigator.share) await navigator.share({ title: l.title, url });
+      else {
+        await navigator.clipboard.writeText(url);
+        toast(t("listing.linkCopied"));
+      }
+    } catch {
+      /* the person closed the share sheet */
+    }
+  };
+
   const showPhoto = (i: number) => {
     gallery.current?.children[i]?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
     setPhotoIdx(i);
@@ -158,11 +198,17 @@ export function ListingPage() {
 
             <div className="price-block">
               <span className="price-xl">{money(l.priceCents, l.currency)}</span>
-              {l.savingsPct && l.newPriceCents ? (
-                <span className="save">{t("card.saveVsNew", { p: l.savingsPct })} <span className="was">({t("listing.newPrice")} <s>{money(l.newPriceCents, l.currency)}</s>)</span></span>
-              ) : null}
+              {l.wasCents ? <span className="was-line">{t("listing.was", { p: money(l.wasCents, l.currency) })}</span> : null}
+              <span className="row wrap" style={{ gap: 6, marginTop: 6 }}>
+                <VerdictTag v={l.priceVerdict} />
+                <span className="tag">{t(l.negotiable ? "listing.negotiable" : "listing.fixed")}</span>
+                {l.savingsPct && l.newPriceCents ? <span className="save small">{t("card.saveVsNew", { p: l.savingsPct })}</span> : null}
+              </span>
+              {reserved && <span className="tag offer" style={{ marginTop: 6 }}>{t("listing.reserved")}</span>}
               {soldOut && <span className="tag bad" style={{ marginTop: 6 }}>{t("listing.soldOut")}</span>}
             </div>
+
+            {l.priceGuide && <PriceGuideBar guide={l.priceGuide} priceCents={l.priceCents} currency={l.currency} label={t("guide.forThis")} />}
 
             <div>
               <div className="block-label"><b>{t("filters.condition")}</b><GradeGuide /></div>
@@ -179,91 +225,69 @@ export function ListingPage() {
               <p className="tiny muted" style={{ marginTop: "var(--s2)" }} dir="auto">{l.defects || t("listing.noDefects")}</p>
             </div>
 
-            {canBuy && l.pickupAvailable && l.deliveryAvailable && (
-              <div className="choice-grid" role="radiogroup" aria-label={t("filters.delivery")}>
-                <button type="button" role="radio" className="choice" aria-checked={how === "delivery"} onClick={() => setFulfillment("delivery")}>
-                  <strong className="row"><IconTruck size={18} /> {t("browse.delivery")}</strong>
-                  <span>{l.deliveryFeeCents ? money(l.deliveryFeeCents, l.currency) : t("listing.freeDelivery")}</span>
+            {canContact && (
+              <div className="actions contact-actions">
+                {reserved && !openDeal && <Notice>{t("listing.reservedHint")}</Notice>}
+                <button className="btn primary block lg" onClick={startChat}>
+                  <IconChat size={20} /> {openDeal ? t("listing.continueDeal") : t("listing.message")}
                 </button>
-                <button type="button" role="radio" className="choice" aria-checked={how === "pickup"} onClick={() => setFulfillment("pickup")}>
-                  <strong className="row"><IconStore size={18} /> {t("browse.pickup")}</strong>
-                  <span dir="auto">{l.city}</span>
-                </button>
+                {(l.contact.whatsapp || l.contact.calls) && (
+                  <div className="row">
+                    {l.contact.whatsapp && (
+                      <button className="btn wa grow" onClick={() => reveal("whatsapp")}>
+                        <IconWhatsApp size={20} /> {t("contact.whatsapp")}
+                      </button>
+                    )}
+                    {l.contact.calls && (
+                      <button className="btn grow" onClick={() => reveal("call")}>
+                        <IconCall size={20} /> {t("contact.call")}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {called && (
+                  <div className="reveal card">
+                    <a className="reveal-number num" href={called.telUrl ?? `tel:${called.phone}`} dir="ltr">{called.phone}</a>
+                    <span className="tiny muted">{t(called.numberVerified ? "contact.numberVerified" : "contact.numberUnverified")} · {t("contact.dealSaved")}</span>
+                  </div>
+                )}
+                {contactError && <Notice kind="bad">{contactError}</Notice>}
               </div>
             )}
-
-            {canBuy && l.quantityAvailable > 1 && (
-              <div className="row between">
-                <span className="label">{t("common.qty")} <span className="muted" style={{ fontWeight: 400 }}>({t("common.available", { n: l.quantityAvailable })})</span></span>
-                <QtyStepper value={qty} max={l.quantityAvailable} onChange={setQty} label={t("common.qty")} />
-              </div>
-            )}
-
-            {canBuy && (
-              <div className="actions">
-                <button className="btn primary block lg" onClick={buyNow}>{t("listing.buyNow")} · {money(total, l.currency)}</button>
-                <div className="row">
-                  <button className="btn" onClick={() => { addToCart(); toast(t("listing.addedToCart")); }}>{t("listing.addToCart")}</button>
-                  <Link className="btn" to={`/offer/new?listing=${l.id}`}>{t("listing.offer")}</Link>
-                </div>
-              </div>
-            )}
-            {soldOut && !isOwner && <Link className="btn primary block" to={`/offer/new?product=${l.productId}`}>{t("listing.offer")}</Link>}
+            {soldOut && !isOwner && <Link className="btn block" to={`/?q=${encodeURIComponent(l.title)}`}>{t("listing.findSimilar")}</Link>}
             {isOwner && (
               <>
                 <div className="notice">{t("listing.yours")}</div>
-                <Link className="btn block" to={`/sell/${l.id}/offers`}>{t("listing.manage")}</Link>
+                <Link className="btn block" to={`/sell/${l.id}/manage`}>{t("listing.manage")}</Link>
               </>
             )}
-
-            {l.bestOfferCents ? <div className="offer-note"><IconTag size={18} /> {t("listing.bestOffer", { p: money(l.bestOfferCents, l.currency) })}</div> : null}
 
             <div className="info-rows">
               <div className="info-row">
                 {l.deliveryAvailable ? <IconTruck /> : <IconStore />}
                 <span className="t">
-                  {l.deliveryAvailable ? (
-                    <>
-                      <b>{t("listing.deliveryPromise", { d: l.deliveryDays })}</b>
-                      <span>
-                        {t("listing.deliveryDetail", { fee: l.deliveryFeeCents ? money(l.deliveryFeeCents, l.currency) : t("listing.freeDelivery") })}
-                        {l.pickupAvailable ? `، ${t("listing.pickupFree", { city: l.city })}` : ""}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <b>{t("listing.pickupOnly", { city: l.city })}</b>
-                      <span>{t("listing.pickupOnlyDetail")}</span>
-                    </>
-                  )}
+                  <b>{t("listing.meetIn", { city: l.city })}</b>
+                  <span>{l.deliveryAvailable ? t("listing.canDeliver", { fee: l.deliveryFeeCents ? money(l.deliveryFeeCents, l.currency) : t("listing.freeDelivery") }) : t("listing.meetOnly")}</span>
                 </span>
               </div>
               <div className="info-row">
                 <span className="avatar" aria-hidden>{l.seller.displayName.slice(0, 1)}</span>
                 <span className="t">
                   <Link to={`/s/${l.seller.id}`} className="seller-link"><b dir="auto">{l.seller.displayName} {l.seller.verified && <IconVerified size={15} className="save" />}</b></Link>
-                  <span>
-                    {l.seller.rating.count ? t("listing.ratingLine", { avg: l.seller.rating.average ?? "", n: l.seller.rating.count }) : t("listing.noReviews")}
-                    {" · "}{t("listing.memberSince", { d: date(l.seller.memberSince, { month: "short", year: "numeric" }) })}
-                  </span>
+                  <span><TrustLine trust={l.seller.trust} /></span>
+                  <TrustBadges trust={l.seller.trust} compact />
                   <Link to={`/s/${l.seller.id}`} className="link small">{t("seller.allListings")}</Link>
                 </span>
-                {!isOwner && (
-                  <AsyncButton
-                    className="icon-btn"
-                    onClick={async () => {
-                      if (!requireAuth()) return;
-                      const c = await api<{ id: string }>("/api/conversations", { body: { listingId: l.id } });
-                      nav(`/inbox/${c.id}`);
-                    }}
-                  >
-                    <IconChat /><span className="sr-only">{t("listing.message")}</span>
-                  </AsyncButton>
-                )}
               </div>
             </div>
 
-            <div className="protect"><IconShield size={18} /> <span>{t("listing.protection")}</span></div>
+            <div className="protect">
+              <IconShield size={18} />
+              <span>
+                {t("listing.direct")}{" "}
+                <button type="button" className="link" onClick={() => safety.current?.showModal()} aria-haspopup="dialog">{t("safety.open")}</button>
+              </span>
+            </div>
           </div>
         </aside>
 
@@ -301,22 +325,32 @@ export function ListingPage() {
             </section>
           )}
 
-          {!isOwner && (
-            <div className="text-actions">
+          <div className="text-actions">
+            <button className="btn ghost sm" onClick={share}>
+              <IconShare size={18} /> {t("listing.share")}
+            </button>
+            {!isOwner && (
               <button className="btn ghost sm" onClick={() => requireAuth(() => setReporting(true))}>
                 <IconFlag size={18} /> {t("listing.report")}
               </button>
-            </div>
-          )}
+            )}
+            {l.viewCount > 9 && <span className="tiny muted">{t("listing.views", { n: l.viewCount })}</span>}
+          </div>
         </div>
       </div>
 
-      {canBuy && (
+      {canContact && (
         <div className="buybar">
-          <span className="p"><b>{money(total, l.currency)}</b><span>{how === "delivery" ? t("listing.deliveryPromise", { d: l.deliveryDays }) : t("listing.pickupOnly", { city: l.city })}</span></span>
-          <button className="btn primary block" onClick={buyNow}>{t("listing.buyNow")}</button>
+          <span className="p"><b>{money(l.priceCents, l.currency)}</b><span>{t("listing.noFees")}</span></span>
+          {l.contact.whatsapp && (
+            <button className="btn wa" onClick={() => reveal("whatsapp")} aria-label={t("contact.whatsapp")}><IconWhatsApp size={20} /></button>
+          )}
+          <button className="btn primary block" onClick={startChat}>{openDeal ? t("listing.continueDeal") : t("listing.message")}</button>
         </div>
       )}
+
+      {asking && <AskSeller listing={l} onClose={() => setAsking(false)} onStarted={(dealId) => nav(`/inbox/${dealId}`)} />}
+      <SafetySheet sheet={safety} />
 
       <ConfirmDialog
         open={reporting}
@@ -342,5 +376,96 @@ export function ListingPage() {
         }
       />
     </div>
+  );
+}
+
+
+const QUICK = ["ask.available", "ask.seeToday", "ask.battery", "ask.bestPrice"] as const;
+
+/** First contact: a ready question in one tap, and optionally a price, without leaving the listing. */
+function AskSeller({ listing, onClose, onStarted }: { listing: Detail; onClose: () => void; onStarted: (dealId: string) => void }) {
+  const { t, money } = useI18n();
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [text, setText] = useState(t("ask.available"));
+  const [price, setPrice] = useState<number | null>(null);
+  const [withPrice, setWithPrice] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  const send = async () => {
+    setErr(null);
+    try {
+      const c = await api<{ id: string }>("/api/conversations", { body: { listingId: listing.id, message: text.trim() || t("ask.available") } });
+      if (withPrice && price) await api(`/api/conversations/${c.id}/proposals`, { body: { priceCents: price, quantity: 1 } });
+      onStarted(c.id);
+    } catch (e) {
+      setErr((e as ApiError).message);
+    }
+  };
+  return (
+    <dialog ref={ref} className="sheet" aria-labelledby={titleId} onClose={onClose}>
+      <div className="sheet-head">
+        <button className="icon-btn" onClick={() => ref.current?.close()} aria-label={t("common.close")}><IconX /></button>
+        <h2 id={titleId}>{t("ask.title", { name: listing.seller.displayName })}</h2>
+      </div>
+      <div className="sheet-body stack">
+        <div className="chips" style={{ flexWrap: "wrap" }}>
+          {QUICK.map((k) => (
+            <button key={k} type="button" className="chip" aria-pressed={text === t(k)} onClick={() => setText(t(k))}>{t(k)}</button>
+          ))}
+        </div>
+        <label className="label" htmlFor="ask-text">{t("ask.message")}</label>
+        <textarea id="ask-text" className="input" value={text} onChange={(e) => setText(e.target.value)} maxLength={2000} dir="auto" />
+        {listing.negotiable && (
+          <div className="card stack">
+            <label className="row" style={{ cursor: "pointer" }}>
+              <input type="checkbox" checked={withPrice} onChange={(e) => setWithPrice(e.target.checked)} style={{ width: 20, height: 20 }} />
+              <span>{t("ask.withPrice")}</span>
+            </label>
+            {withPrice && (
+              <>
+                <MoneyInput value={price} onChange={setPrice} currency={listing.currency} />
+                <span className="tiny muted">
+                  {t("ask.asking", { p: money(listing.priceCents, listing.currency) })}
+                  {listing.priceGuide ? ` · ${t("guide.typical", { p: money(listing.priceGuide.typicalCents, listing.currency) })}` : ""}
+                </span>
+              </>
+            )}
+          </div>
+        )}
+        <p className="tiny muted">{t("ask.note")}</p>
+        {err && <Notice kind="bad">{err}</Notice>}
+      </div>
+      <div className="sheet-foot">
+        <span />
+        <AsyncButton className="btn primary" onClick={send} disabled={withPrice && !price}>{t("ask.send")}</AsyncButton>
+      </div>
+    </dialog>
+  );
+}
+
+const SAFETY = ["safety.public", "safety.imei", "safety.accounts", "safety.test", "safety.payAfter", "safety.receipt"] as const;
+
+/** How to buy safely from a stranger, in six lines. Walashy doesn't hold money, so this is how it protects people. */
+export function SafetySheet({ sheet }: { sheet: RefObject<HTMLDialogElement | null> }) {
+  const { t } = useI18n();
+  const titleId = useId();
+  return (
+    <dialog ref={sheet} className="sheet" aria-labelledby={titleId}>
+      <div className="sheet-head">
+        <button className="icon-btn" onClick={() => sheet.current?.close()} aria-label={t("common.close")}><IconX /></button>
+        <h2 id={titleId}>{t("safety.title")}</h2>
+      </div>
+      <div className="sheet-body">
+        <p className="muted">{t("safety.intro")}</p>
+        <ol className="safety-list">
+          {SAFETY.map((k) => (
+            <li key={k}><IconChecklist size={18} /> <span>{t(k)}</span></li>
+          ))}
+        </ol>
+      </div>
+    </dialog>
   );
 }

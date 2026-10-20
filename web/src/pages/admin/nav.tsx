@@ -13,18 +13,16 @@ import type { AKey } from "./strings";
 // (pages call refresh()), and quietly every minute while the tab is visible.
 // ---------------------------------------------------------------------------
 type Counts = Record<string, number>;
-/** Payment providers without refund/payout APIs (Paylink): staff record refunds and transfers by hand. */
-export type MoneyMode = { provider: string; manualRefunds: boolean; manualPayouts: boolean };
-type CountsCtx = { counts: Counts; sandbox: boolean; money: MoneyMode | null; refresh: () => void };
-const Ctx = createContext<CountsCtx>({ counts: {}, sandbox: false, money: null, refresh: () => {} });
+type CountsCtx = { counts: Counts; refresh: () => void };
+const Ctx = createContext<CountsCtx>({ counts: {}, refresh: () => {} });
 export const useAdminCounts = () => useContext(Ctx);
 
 export function AdminCountsProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<{ counts: Counts; sandbox: boolean; money: MoneyMode | null }>({ counts: {}, sandbox: false, money: null });
+  const [counts, setCounts] = useState<Counts>({});
   const loc = useLocation();
   const refresh = useCallback(() => {
-    api<{ counts: Counts; sandbox: boolean; money?: MoneyMode }>("/api/admin/overview")
-      .then((r) => setState({ counts: r.counts, sandbox: r.sandbox, money: r.money ?? null }))
+    api<{ counts: Counts }>("/api/admin/overview")
+      .then((r) => setCounts(r.counts))
       .catch(() => {});
   }, []);
   useEffect(() => { refresh(); }, [refresh, loc.pathname]);
@@ -32,13 +30,14 @@ export function AdminCountsProvider({ children }: { children: ReactNode }) {
     const id = setInterval(() => document.visibilityState === "visible" && refresh(), 60_000);
     return () => clearInterval(id);
   }, [refresh]);
-  return <Ctx.Provider value={{ ...state, refresh }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ counts, refresh }}>{children}</Ctx.Provider>;
 }
 
 // ---------------------------------------------------------------------------
 // Navigation model: one list feeds the desktop sidebar and the phone menu sheet.
 // ---------------------------------------------------------------------------
-type Item = { to: string; label: keyof typeof NAV_ICONS; badge?: number; end?: boolean; roles?: string[] };
+/** `badge` counts work waiting for staff (it adds up on the phone's Menu button); `count` is plain information. */
+type Item = { to: string; label: keyof typeof NAV_ICONS; badge?: number; count?: number; end?: boolean; roles?: string[] };
 type Group = { title: AKey; items: Item[] };
 
 export function useNavGroups(role: string): Group[] {
@@ -53,12 +52,10 @@ export function useNavGroups(role: string): Group[] {
         { to: "/admin/catalog", label: "catalog", badge: c.catalog_review },
         { to: "/admin/banners", label: "banners" },
         { to: "/admin/products", label: "products" },
+        { to: "/admin/deals", label: "deals", count: c.open_deals },
         { to: "/admin/users", label: "users" },
-        { to: "/admin/orders", label: "orders" },
-        { to: "/admin/offers", label: "offers" },
       ],
     },
-    { title: "nav.finance", items: [{ to: "/admin/finance", label: "payments", badge: c.open_disputes, roles: ["finance", "admin", "support"] }] },
     {
       title: "nav.system",
       items: [
@@ -89,6 +86,7 @@ function NavGroups({ groups, onNavigate }: { groups: Group[]; onNavigate?: () =>
                     <Icon />
                     <span>{ta(i.label)}</span>
                     {!!i.badge && <span className="nav-badge num" aria-label={ta("badgeCount", { n: i.badge })}>{i.badge}</span>}
+                    {!i.badge && !!i.count && <span className="seg-count num" style={{ marginInlineStart: "auto" }} aria-label={ta("openDealsCount", { n: i.count })} title={ta("openDealsCount", { n: i.count })}>{i.count}</span>}
                   </NavLink>
                 </li>
               );
@@ -146,13 +144,6 @@ function AccountMenu({ name, role, inSheet }: { name: string; role: string; inSh
   );
 }
 
-function TestPill() {
-  const { ta } = useA();
-  const { sandbox } = useAdminCounts();
-  if (!sandbox) return null;
-  return <span className="test-pill" title={ta("sandbox")} tabIndex={0} aria-label={ta("sandbox")}>{ta("testPill")}</span>;
-}
-
 /** Desktop sidebar (≥1000px). */
 export function AdminSidebar({ role, name }: { role: string; name: string }) {
   const { ta } = useA();
@@ -161,7 +152,6 @@ export function AdminSidebar({ role, name }: { role: string; name: string }) {
     <aside className="admin-side" aria-label={ta("console")}>
       <div className="admin-brand">
         <Link to="/admin" className="wordmark" aria-label={`Walashy · ${ta("dashboard")}`}>Walashy</Link>
-        <TestPill />
       </div>
       <nav className="admin-nav" aria-label={ta("console")}><NavGroups groups={groups} /></nav>
       <AccountMenu name={name} role={role} />
@@ -183,7 +173,6 @@ export function AdminPhoneBar({ role, name }: { role: string; name: string }) {
     <div className="admin-phonebar">
       <Link to="/admin" className="wordmark" aria-label={`Walashy · ${ta("dashboard")}`}>Walashy</Link>
       <span className="cur" aria-live="polite">{current ? ta(current.label) : ""}</span>
-      <TestPill />
       <button type="button" className="menu-btn" aria-haspopup="dialog" onClick={() => ref.current?.showModal()}>
         <AIconMenu /> {ta("navMenu")}
         {badgeTotal > 0 && <span className="nav-badge num" aria-label={ta("badgeCount", { n: badgeTotal })}>{badgeTotal}</span>}

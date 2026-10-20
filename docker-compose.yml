@@ -7,7 +7,6 @@ name: walashy
 x-app-env: &app-env
   DATABASE_URL: postgres://${APP_DB_USER:-walashy_app}:${APP_DB_PASSWORD:-walashy_dev_app}@db:5432/${POSTGRES_DB:-walashy}
   MIGRATION_DATABASE_URL: postgres://${POSTGRES_USER:-walashy}:${POSTGRES_PASSWORD:-walashy_dev_owner}@db:5432/${POSTGRES_DB:-walashy}
-  INTERNAL_API_URL: http://api:8080
   MEDIA_DIR: /data/media
   SEED_OUT_DIR: /tmp/seed
 

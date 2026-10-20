@@ -3,8 +3,8 @@ import { Link, useNavigate } from "react-router";
 import { markWelcomeSeen } from "../lib/firstVisit";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
-import { IconSearch } from "../ui/icons";
-import { Grade } from "../ui/kit";
+import { IconChat, IconSearch, IconWhatsApp } from "../ui/icons";
+import { Grade, VerdictTag } from "../ui/kit";
 
 // The welcome page: first-time visitors land here once (see lib/firstVisit). The promo reel beside a search
 // box you can actually use, then each promise shown with the piece of the store that keeps it.
@@ -77,7 +77,7 @@ export function Welcome() {
         <PromiseRow title={t("welcome.p.price.title")} body={t("welcome.p.price.body")}>
           <div className="wp-price">
             <span className="price num">{money(149900, "SAR")}</span>
-            <span className="tag good">{t("card.saveVsNew", { p: 44 })}</span>
+            <VerdictTag v="great" />
           </div>
         </PromiseRow>
         <PromiseRow title={t("welcome.p.grade.title")} body={t("welcome.p.grade.body")}>
@@ -90,6 +90,10 @@ export function Welcome() {
         <PromiseRow title={t("welcome.p.privacy.title")} body={t("welcome.p.privacy.body")}>
           <div className="wp-chat">
             <span className="wp-bubble" dir="auto">{t("welcome.p.privacy.message")}</span>
+            <span className="row" style={{ gap: 6 }}>
+              <span className="tag"><IconChat size={14} /> {t("contactPrefs.chat")}</span>
+              <span className="tag good"><IconWhatsApp size={14} /> {t("contact.whatsapp")}</span>
+            </span>
             <span className="small muted">{t("welcome.p.privacy.note")}</span>
           </div>
         </PromiseRow>
@@ -98,6 +102,7 @@ export function Welcome() {
             <li>{t("welcome.p.pay.s1")}</li>
             <li>{t("welcome.p.pay.s2")}</li>
             <li>{t("welcome.p.pay.s3")}</li>
+            <li>{t("welcome.p.pay.s4")}</li>
           </ol>
         </PromiseRow>
       </section>

@@ -4,15 +4,13 @@ export type AppConfig = {
   currency: string;
   country: string;
   countryCode: string;
-  sandboxPayments: boolean;
-  /** Offers are paid after a seller accepts (the provider can't hold a card), within offerPaymentHours. */
-  offerPayLater: boolean;
-  offerPaymentHours: number;
+  /** Days a listing stays up before it needs renewing (bumping renews it too). */
+  listingDays: number;
   /** Phone-number sign-in; off until an SMS provider is set up. */
   phoneSignIn: boolean;
 };
 
-const DEFAULTS: AppConfig = { currency: "SAR", country: "SA", countryCode: "+966", sandboxPayments: true, offerPayLater: false, offerPaymentHours: 24, phoneSignIn: true };
+const DEFAULTS: AppConfig = { currency: "SAR", country: "SA", countryCode: "+966", listingDays: 30, phoneSignIn: true };
 let cache: AppConfig | null = null;
 let pending: Promise<AppConfig> | null = null;
 

@@ -451,6 +451,14 @@ async function seedContact(ids: Record<UserKey, string>) {
       `UPDATE listings SET expires_at = coalesce(published_at, now()) + interval '30 days', view_count = 20 + (abs(hashtext(id::text)) % 180)
        WHERE status IN ('active', 'sold_out') AND expires_at IS NULL`,
     );
+    // Two weeks of visits (one per visitor per day, like real tracking), so seller insights have a shape.
+    await db.query(
+      `INSERT INTO listing_events (listing_id, seller_id, kind, viewer_key, day, created_at)
+       SELECT l.id, l.seller_id, 'view', 'seed:' || g.v, (now() - make_interval(days => g.v % 14))::date, now() - make_interval(days => g.v % 14)
+       FROM listings l CROSS JOIN LATERAL generate_series(1, 6 + abs(hashtext(l.id::text)) % 30) AS g(v)
+       WHERE l.status = 'active'
+       ON CONFLICT DO NOTHING`,
+    );
   });
 }
 
@@ -467,6 +475,9 @@ async function seedOpenDeals(ids: Record<UserKey, string>, listingByModel: Map<s
       );
       if (!c) return;
       await db.query("INSERT INTO messages (conversation_id, sender_id, body, created_at) VALUES ($1, $2, $3, now() - make_interval(hours => $4))", [c.id, ids[buyer], text, 2 + i * 3]);
+      await tx(SYSTEM, (sys) =>
+        sys.query("INSERT INTO listing_events (listing_id, seller_id, actor_id, kind, viewer_key) VALUES ($1, $2, $3, 'chat', $4) ON CONFLICT DO NOTHING", [listingId, ids[seller], ids[buyer], `u:${ids[buyer]}`]),
+      );
       if (price)
         await db.query(
           "INSERT INTO messages (conversation_id, sender_id, body, kind, meta, created_at) VALUES ($1, $2, 'proposal', 'proposal', $3, now() - make_interval(hours => $4))",

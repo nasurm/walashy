@@ -1,11 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
-import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { api } from "./lib/api";
-import { CartProvider, useCart } from "./lib/cart";
 import { FavoritesProvider } from "./lib/favorites";
 import { I18nProvider, useI18n, type Locale } from "./lib/i18n";
 import { SessionProvider, useSession } from "./lib/session";
-import { IconBox, IconCart, IconChat, IconGlobe, IconHome, IconSearch, IconTag, IconUser } from "./ui/icons";
+import { IconChat, IconGlobe, IconHeart, IconHome, IconSearch, IconTag, IconUser } from "./ui/icons";
 import { Loading, ToastProvider } from "./ui/kit";
 import { Browse, Home } from "./pages/Browse";
 import { ListingPage } from "./pages/Listing";
@@ -13,11 +12,10 @@ import { SignIn } from "./pages/SignIn";
 import { SellHub, SellNew } from "./pages/SellHub";
 import { SellFlow } from "./pages/SellFlow";
 import { ManageListing } from "./pages/ManageListing";
-import { MakeOffer, MyOffers } from "./pages/Offers";
-import { CartPage, CheckoutReturn } from "./pages/Cart";
-import { OrderDetail, Orders } from "./pages/Orders";
 import { Inbox, Thread } from "./pages/Inbox";
-import { Account, Favorites, Notifications } from "./pages/Account";
+import { Receipt, VerifyReceipt } from "./pages/Receipt";
+import { Saved } from "./pages/Saved";
+import { Account, Notifications } from "./pages/Account";
 import { Welcome } from "./pages/Welcome";
 import { SellerPage } from "./pages/Seller";
 
@@ -42,13 +40,11 @@ function LocaleBridge() {
   );
   return (
     <I18nProvider onChange={onChange}>
-      <CartProvider>
-        <FavoritesProvider>
-          <ToastProvider>
-            <Shell />
-          </ToastProvider>
-        </FavoritesProvider>
-      </CartProvider>
+      <FavoritesProvider>
+        <ToastProvider>
+          <Shell />
+        </ToastProvider>
+      </FavoritesProvider>
     </I18nProvider>
   );
 }
@@ -78,10 +74,14 @@ function HeaderSearch() {
   );
 }
 
+function RedirectWithId({ to }: { to: string }) {
+  const { id } = useParams();
+  return <Navigate to={to.replace(":id", id ?? "")} replace />;
+}
+
 function Shell() {
   const { t, locale, setLocale } = useI18n();
   const { me } = useSession();
-  const { count } = useCart();
   const loc = useLocation();
   const inAdmin = loc.pathname.startsWith("/admin");
   const [scrolled, setScrolled] = useState(false);
@@ -103,8 +103,8 @@ function Shell() {
   const tabs = [
     { to: "/", label: t("nav.browse"), icon: <IconHome />, end: true },
     { to: "/sell", label: t("nav.sell"), icon: <IconTag /> },
-    { to: "/inbox", label: t("nav.inbox"), icon: <IconChat /> },
-    { to: "/orders", label: t("nav.orders"), icon: <IconBox /> },
+    { to: "/inbox", label: t("nav.deals"), icon: <IconChat />, badge: me?.unreadDeals },
+    { to: "/saved", label: t("nav.saved"), icon: <IconHeart /> },
     { to: "/account", label: t("nav.account"), icon: <IconUser />, badge: me?.unreadNotifications },
   ];
   return (
@@ -128,10 +128,6 @@ function Shell() {
             <button className="icon-btn" onClick={() => setLocale(locale === "ar" ? "en" : "ar")} lang={locale === "ar" ? "en" : "ar"} aria-label={`${t("lang.label")}: ${t("lang.switch")}`} title={t("lang.switch")}>
               <IconGlobe />
             </button>
-            <Link to="/cart" className="icon-btn" aria-label={`${t("nav.cart")} (${count})`}>
-              <IconCart />
-              {count > 0 && <span className="badge-dot" style={{ top: 2, insetInlineStart: "auto", insetInlineEnd: 0 }}>{count}</span>}
-            </Link>
             {/* The account sits apart from the page links, as its own outlined button. */}
             <NavLink to="/account" className="account-btn">
               <IconUser size={18} />
@@ -155,17 +151,19 @@ function Shell() {
             <Route path="/sell" element={<SellHub />} />
             <Route path="/sell/new" element={<SellNew />} />
             <Route path="/sell/:id" element={<SellFlow />} />
-            <Route path="/sell/:id/offers" element={<ManageListing />} />
-            <Route path="/offer/new" element={<MakeOffer />} />
-            <Route path="/offers" element={<MyOffers />} />
-            <Route path="/cart" element={<CartPage />} />
-            <Route path="/checkout/:id" element={<CheckoutReturn />} />
-            <Route path="/orders" element={<Orders />} />
-            <Route path="/orders/:id" element={<OrderDetail />} />
+            <Route path="/sell/:id/manage" element={<ManageListing />} />
+            <Route path="/sell/:id/offers" element={<RedirectWithId to="/sell/:id/manage" />} />
             <Route path="/inbox" element={<Inbox />} />
             <Route path="/inbox/:id" element={<Thread />} />
+            <Route path="/inbox/:id/receipt" element={<Receipt />} />
+            <Route path="/r/:code" element={<VerifyReceipt />} />
+            <Route path="/saved" element={<Saved />} />
             <Route path="/account" element={<Account />} />
-            <Route path="/favorites" element={<Favorites />} />
+            {/* Old addresses from before Walashy went free and direct. */}
+            <Route path="/favorites" element={<Navigate to="/saved" replace />} />
+            <Route path="/offers" element={<Navigate to="/saved" replace />} />
+            <Route path="/orders/*" element={<Navigate to="/inbox" replace />} />
+            <Route path="/cart" element={<Navigate to="/inbox" replace />} />
             <Route path="/notifications" element={<Notifications />} />
             <Route path="/admin/*" element={<Admin />} />
             <Route path="*" element={<Browse />} />

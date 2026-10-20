@@ -1,10 +1,40 @@
 # Walashy
 
-A mobile-first marketplace for used and new phones in Saudi Arabia, Arabic first, with English.
+A free, mobile-first marketplace for used and new phones in Saudi Arabia, Arabic first, with English.
 (Laptops are built in but switched off for now; see `ACTIVE_CATEGORIES` in
-`server/src/modules/listing-rules.ts`.) Walashy sits between sellers and buyers: sellers list in about three minutes (optionally
-by uploading a screenshot of the device's About screen), buyers search in plain language, chat
-without sharing phone numbers, make offers, and pay through the platform.
+`server/src/modules/listing-rules.ts`.)
+
+**Walashy is the place in between, not the cashier.** There are no fees for buyers or sellers and
+Walashy never takes or holds money: the buyer talks to the seller directly (in-app chat, or WhatsApp
+and calls when the seller allows it) and pays them directly at the handover. What Walashy adds is
+everything around the deal:
+
+- **Selling in about a minute**: three steps (what it is, condition and price, two photos), with an
+  optional screenshot of the About screen read for you, and the market price for that exact phone
+  shown while you price it.
+- **Direct contact**: chat always works; WhatsApp and calls are the seller's choice. A number is
+  revealed one at a time to a signed-in buyer, rate limited and audited, and every reveal opens a
+  tracked deal so nothing is lost when the talk moves to WhatsApp.
+- **A deal room for every conversation**: price proposals and counter-offers, an agreed price, a
+  meetup plan, the seller reserving it for that buyer, a handover safety checklist (IMEI, accounts,
+  screen, battery...), and both sides confirming the handover.
+- **Proof**: a bill of sale for every completed deal, with a code anyone can check at `/r/<code>`,
+  and reviews both ways (sellers rate buyers too).
+- **Engines that make it better than a classifieds board**:
+  - *Price guide*: a fair-price range per phone and condition from live listings and completed deals
+    (deals count double); every card says "Great price", "Fair price" or "Above market".
+  - *Trust*: reply speed and rate, completed sales and purchases, ratings, verified number and
+    verified shop, as earned badges.
+  - *Alerts*: saved searches ("Alert me") notify on the first matching listing; people who saved a
+    phone hear when its price drops, and see the old price.
+  - *Freshness*: listings expire after 30 days unless renewed (with a reminder), and a free daily
+    bump moves a listing back to the top.
+- **Seller tools**: a dashboard (live listings, views, saves, buyers in touch, sales, what's waiting
+  on you), per-listing insights (14-day chart, funnel, position in the market, tips), one-tap bump,
+  price change, pause, renew, and "sold outside Walashy".
+- **Everything is tracked**: views, saves, chats, WhatsApp and call reveals, shares (once per visitor
+  per day), every deal state change, and the audit log. Staff see deals, channels and value agreed
+  in the admin console.
 
 - Architecture and plan: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Operations, backups and recovery: [docs/RUNBOOK.md](docs/RUNBOOK.md)
@@ -18,9 +48,11 @@ without sharing phone numbers, make offers, and pay through the platform.
 | Accounts, sessions, roles, staff MFA (TOTP) | **Working** |
 | OTP sign-in | **Working with a development stand-in**: the code is shown on screen. Twilio Verify adapter is implemented (`OTP_PROVIDER=twilio`) but untested against a live account. Production refuses the stand-in. |
 | SMS notifications | Logged only (`SMS_PROVIDER=log`); Twilio adapter implemented, untested live. |
-| Payments | **Simulated** by a built-in, clearly labelled SANDBOX provider: hosted payment page, authorize/capture for offers, signed webhooks, refunds, disputes, payouts. No live provider is connected yet (see *Before going live*). No escrow is claimed. |
+| Payments | **None, by design.** Buyers pay sellers directly. Walashy records the agreed price both sides confirmed. |
+| Direct contact (WhatsApp / calls) | **Working**: opens `wa.me` with a prefilled message about the listing, or shows the number for a call. No WhatsApp Business API is used. |
+| Deals, bill of sale, reviews, alerts, price guide, trust, seller insights | **Working** |
 | AI listing assistant | **Working offline**: local OCR (English + Arabic) blacks out IMEI/serial/account details, then rules extract specs. The Claude adapter (`AI_PROVIDER=claude`) is implemented but was not exercised against the live API here (no key); failures fall back to the local reader. |
-| Search, chat, offers, sell now, auto-accept, multi-seller checkout, orders, reviews, favourites, reports, admin panel | **Working** |
+| Search, favourites, reports, admin panel | **Working** |
 | Media storage | Private local disk with signed URLs; the S3/CDN adapter is the next step. |
 | Error monitoring | Structured logs plus an optional error webhook; no Sentry SDK. |
 
@@ -37,7 +69,7 @@ npm install
 
 ```bash
 npm run up                      # db + api (serves the web app) + worker on http://localhost:8080
-npm run seed:docker             # demo accounts, listings, an authorized offer
+npm run seed:docker             # demo accounts, listings, deals and reviews
 npm run up:public               # same, plus the ngrok tunnel to NGROK_DOMAIN
 ```
 
@@ -62,12 +94,14 @@ Local Saudi format works too (`0500001001`).
 | جوال بلس | +966500001004 | Verified shop, Jeddah: Samsung, some iPhone and Xiaomi |
 | ركن التقنية | +966500001003 | Verified shop, Dammam: Pixel, OnePlus, Xiaomi, Honor, refurbished |
 | سارة / خالد / نورة / فهد | +966500001002 / 1005 / 1006 / 1007 | Private sellers with one to three phones |
-| عمر / ريم / ماجد / عبدالله | +966500002001 / 2002 / 2003 / 2004 | Buyers with authorized offers and reviews |
+| عمر / ريم / ماجد / عبدالله | +966500002001 / 2002 / 2003 / 2004 | Buyers with deals in progress and completed ones |
 | Walashy Admin | +966500009999 | Admin; needs the authenticator code |
 
 The seed is versioned and additive (`npm run seed` adds only what is missing). It creates ~40
-phones, the same model from several sellers, new (retail) prices for savings, buyer offers on many
-phones, and completed orders with reviews.
+phones, the same model from several sellers, new (retail) prices, open deals with price proposals,
+completed deals with bills of sale and reviews both ways, WhatsApp/call contact for the shops, two
+weeks of listing views, and a saved search. Migration 010 deleted all earlier listings, offers and
+orders ("start fresh"); the seed is only for local development and demos, never production.
 
 Sample About-screen images for the AI flow are in [seed/](seed/) (English iPhone, Arabic iPhone,
 Windows laptop).
@@ -75,31 +109,23 @@ Windows laptop).
 ## Demo walkthrough
 
 1. **Browse and search.** Type `2 iphone 13 under 1700 with delivery` or `٢ ايفون ١٣ أقل من ١٧٠٠ ريال توصيل`.
-   Each understood filter appears as a removable chip; cards show the total for the quantity,
-   including delivery. Switch language from the header.
-2. **Sign in.** Any action that needs an account (buy, offer, chat) sends you to OTP sign-in and back.
-3. **AI-assisted listing.** Sell → New listing → Phone → *Read it from a screenshot*. Follow the
-   iPhone/Android/Windows/Mac steps, upload `seed/sample-about-iphone.png`, and review the draft.
-   The serial number and IMEI are blacked out, fields read from the screen carry a scan icon, and
-   uncertain ones ask for confirmation. Condition, battery health and price are never filled in.
-4. **Guided photos.** One view at a time (front, back, sides, screen on, plus damage if you
-   mentioned any). Blurry shots are flagged with *Retake* or *Keep it*.
-5. **Publish.** The preview lists anything missing; publishing needs the confirmation tick.
-6. **Manual listing.** Same flow with *Enter the details myself*.
-7. **Offers and Sell now.** As متجر الجوالات, Sell → iPhone 13 128 GB shows عمر's offer
-   (1,500 SAR × 2) with net proceeds after the 5% fee. *Sell now* asks for confirmation, then
-   captures the authorized payment. Turn on *Accept offers automatically* with a minimum net to see
-   the opt-in rule.
-8. **Make an offer.** As a buyer: any listing → *Make an offer* → authorize on the sandbox page
-   (held, not charged).
-9. **Multi-item checkout.** Add 10 ThinkPads and an iPhone to the cart → one payment, two
-   fulfilments. On the sandbox page choose *Pay* or *Decline* (a decline releases the stock).
-10. **After the sale.** Seller marks the order sent, buyer confirms receipt, the payout is
-    scheduled, and the buyer can leave one verified review. *Buy again* refills the cart.
-11. **Chat.** Message a seller; typed phone numbers (also in Arabic digits) and e-mails are hidden.
-12. **Admin.** Sign in as the admin, enter the authenticator code in Account, then Admin. It covers
-    reports, removing listings, verifying sellers, roles, refunds (finance/admin only), simulated
-    disputes, payouts, fees, AI settings, audit log and jobs.
+   Each understood filter appears as a removable chip; cards show a price verdict against the market.
+   Tap **Alert me** to save the search.
+2. **A listing.** See the market range for that phone and condition, the seller's track record
+   (reply speed, sales, badges) and how to buy safely. **Message seller** opens a one-tap question
+   with an optional price; **WhatsApp** opens WhatsApp with a message about the listing (sign-in needed).
+3. **The deal room** (Deals tab). Propose and counter prices, accept, plan the meetup, and follow the
+   "next step" card. The seller reserves it; at the handover the buyer ticks the checklist; both
+   confirm; the bill of sale appears, with a verification code, and both can review.
+4. **Sell.** Sell → New listing → *Enter the details myself* (or *Read it from a screenshot* with
+   `seed/sample-about-iphone.png`). Three steps; the price step shows the market range and
+   "Sell fast" / "Typical" prices. Two photos are required, more are suggested.
+5. **Seller tools.** As متجر الجوالات: Sell shows views, buyers in touch, sales and deals waiting on you;
+   a listing's tools page shows the 14-day chart, market position, tips, bump, price change and
+   "sold outside Walashy". Account → Contact turns WhatsApp and calls on or off.
+6. **Admin.** Sign in as the admin, enter the authenticator code in Account, then Admin: deals (with
+   audited transcripts), analytics on deals, value agreed and contact channels, moderation, catalog,
+   banners, users, AI settings, audit log and jobs.
 
 ## Tests and checks
 
@@ -109,44 +135,45 @@ npm run restore:verify   # proves the newest backup restores
 npm run screenshots      # captures EN/AR screens with the local Edge/Chrome
 ```
 
-Server tests run against a separate `walashy_test` database (54 tests). They cover:
+Server tests run against a separate `walashy_test` database. They cover:
 
 - OTP limits per phone and IP, code burning after 5 tries, and Arabic error messages.
 - Isolation between users at the API and the database row-level-security level; signed media URLs.
 - Rejection of non-images, polyglots and decompression bombs; EXIF/GPS stripping; blur detection.
 - Real OCR on English and Arabic About screens, redaction, AI failure fallback, and the AI-off path.
-- Competing offers and tie-breaking, a stale "Sell now" being refused, two sellers racing for one
-  offer, auto-accept rules, and failed captures.
-- Concurrent checkouts that must not oversell, idempotency keys, duplicate, forged and replayed
-  webhooks, reconciliation of missed webhooks, payment failures, late payments after expiry,
-  refunds, disputes and payouts.
+- The whole deal journey: proposals and counters, reservations, both-side confirmation, bill of sale
+  and its public check, reviews both ways, trust numbers; competing buyers never holding more units
+  than exist; a buyer's cancellation putting stock back; deals private to their two people even
+  straight against the database.
+- Direct contact: reveals only when the seller allows it, recorded once as a lead and as a deal;
+  typed numbers hidden in chat, shared numbers on purpose.
+- Seller tools and engines: view counting once per visitor per day, dashboard and insights, daily
+  bump, sold elsewhere, expiry with reminder and renewal, price-drop and saved-search alerts, and the
+  price guide's maths.
 
 ## Before going live in Saudi Arabia
 
-These need a decision from you. Until then live payments stay off.
-
-1. **Payment provider.** It must be licensed in KSA, support marketplace split payouts to sellers,
-   offer hosted checkout and webhooks, and support mada, Apple Pay and STC Pay. Candidates to
-   evaluate: Moyasar, HyperPay, Tap Payments, Checkout.com. Confirm with the provider whether it
-   offers held funds or escrow before the site describes payments that way. Then add a
-   `PaymentProvider` adapter (the sandbox shows the exact contract) and switch `PAYMENT_PROVIDER`.
-2. **Fee model and VAT.** The platform fee is 5% of the item price (Admin → Settings). Decide
-   whether listed prices include 15% VAT, and whether Walashy must issue ZATCA-compliant
-   e-invoices for its fee.
-3. **SMS.** Real OTP needs a provider with a registered Saudi sender ID (Twilio Verify is wired
-   in; Unifonic and Taqnyat are common local options).
-4. **Hosting.** A cloud host in or near KSA with managed Postgres and object storage, and a
-   review of personal-data rules (PDPL) for where data is stored.
-5. **Production mode.** Set `NODE_ENV=production` with real secrets; the app refuses to start
-   with development secrets or on-screen OTP.
+1. **SMS.** Real OTP needs a provider with a registered Saudi sender ID (Twilio Verify is wired in;
+   Unifonic and Taqnyat are common local options). Without it, phone numbers can't be verified, and
+   sellers' WhatsApp numbers show as "not verified".
+2. **Terms and safety copy.** Walashy now introduces people who pay each other directly. Have the
+   terms of use say so (Walashy isn't a party to the sale and holds no money), and review the safety
+   tips and the bill-of-sale wording with a lawyer.
+3. **Hosting.** A cloud host in or near KSA with managed Postgres and object storage, and a review of
+   personal-data rules (PDPL): sellers' phone numbers are now shown to buyers who ask, so the consent
+   wording in Account → Contact matters.
+4. **Production mode.** Set `NODE_ENV=production` with real secrets; the app refuses to start with
+   development secrets or on-screen OTP.
 
 ## Known limitations
 
 - The public demo runs in development mode: anyone can sign in as any number because the OTP
   code is shown on screen. Treat everything on it as test data. Admin tools also require the
   authenticator code.
-- Payments, payouts and disputes are simulated. Delivery tracking is a free-text note (no courier
-  integration). Notifications are in-app (polling) plus logged SMS; there is no web push.
+- Walashy can't see what happens on WhatsApp: a WhatsApp lead appears as a deal, but the seller
+  marks it reserved or sold in Walashy for it to count.
+- Notifications are in-app (polling) plus logged SMS; there is no web push yet.
 - The catalog cache is per instance (15 s); with several instances, add Redis pub/sub.
 - HEIC photos are rejected with instructions (iPhone "Most Compatible" setting); there is no converter.
-- The admin panel uses browser prompts for reasons and is functional rather than polished.
+- Photo files of the listings deleted by migration 010 stay on disk under `MEDIA_DIR/photos`;
+  they're no longer referenced and can be deleted.
