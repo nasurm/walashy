@@ -1,147 +1,66 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { addressLookup } from "../adapters/address/index.js";
 import { emailProvider } from "../adapters/email/index.js";
 import { otpProvider } from "../adapters/otp/index.js";
 import { isDev } from "../config.js";
 import { audit } from "../lib/audit.js";
-import { canonicalCity } from "../lib/cities.js";
-import { decrypt, encrypt, lookupHash, randomDigits, safeEqual } from "../lib/crypto.js";
+import { encrypt, lookupHash, randomDigits, safeEqual } from "../lib/crypto.js";
 import { SYSTEM, one, tx } from "../lib/db.js";
+import { invalidateCatalog } from "../lib/cache.js";
 import { AppError, badRequest, conflict } from "../lib/errors.js";
-import { checkSaudiIban } from "../lib/iban.js";
 import { log } from "../lib/logger.js";
 import { normalizePhone } from "../lib/phone.js";
 import { rateLimit } from "../lib/ratelimit.js";
-import { maskContactInfo, maskEmail, maskPhone } from "../lib/redact.js";
-import { normalizeDigits } from "../lib/text.js";
+import { maskEmail, maskPhone } from "../lib/redact.js";
 import { actorOf, localeOf, noStore, parse, requireUser } from "../http.js";
 import { OTP_MAX_ATTEMPTS, OTP_TTL_MIN, codeEmail, emailCodeHash, emailLookup, normalizeEmail } from "./auth.js";
 
-// The owner's private profile: saved delivery address, payout details, and adding a second way to
-// sign in (an e-mail to a phone account, or a phone to an e-mail account), each proven with a code.
-
-export type Address = {
-  recipient: string;
-  city: string;
-  district: string;
-  street: string;
-  buildingNo: string;
-  postalCode: string;
-  additionalNo: string | null;
-  shortCode: string | null;
-  notes: string | null;
-};
-
-const text = (min: number, max: number) => z.string().transform((s) => s.trim().replace(/\s+/g, " ")).pipe(z.string().min(min).max(max));
-const digits = (s: string) => normalizeDigits(s).replace(/\s/g, "");
-
-function cleanAddress(raw: Record<string, string | null | undefined>): Address {
-  const recipient = (raw.recipient ?? "").trim().replace(/\s+/g, " ");
-  if (recipient.length < 3 || recipient.split(" ").length < 2) throw badRequest("Enter the recipient's first and last name.");
-  const shortCode = normalizeDigits(raw.shortCode ?? "").replace(/\s/g, "").toUpperCase() || null;
-  if (shortCode && !/^[A-Z]{4}\d{4}$/.test(shortCode)) throw badRequest("The short address is 4 letters and 4 numbers, like RRRD2929.");
-  // Typed cities must come from the list; a smaller town from a National Address lookup is kept as SPL spells it.
-  const rawCity = (raw.city ?? "").trim();
-  const city = canonicalCity(rawCity) ?? (shortCode && rawCity.length >= 2 && rawCity.length <= 60 ? rawCity : null);
-  if (!city) throw badRequest("Choose your city from the list.");
-  const district = (raw.district ?? "").trim();
-  if (district.length < 2) throw badRequest("Enter the district (neighbourhood).");
-  const street = (raw.street ?? "").trim();
-  if (street.length < 2) throw badRequest("Enter the street name.");
-  const buildingNo = digits(raw.buildingNo ?? "");
-  if (!/^\d{4}$/.test(buildingNo)) throw badRequest("The building number has 4 digits. It's on the blue plate on the building.");
-  const postalCode = digits(raw.postalCode ?? "");
-  if (!/^\d{5}$/.test(postalCode)) throw badRequest("The postal code has 5 digits.");
-  const additionalNo = digits(raw.additionalNo ?? "") || null;
-  if (additionalNo && !/^\d{4}$/.test(additionalNo)) throw badRequest("The additional number has 4 digits.");
-  const notes = (raw.notes ?? "").trim() || null;
-  for (const v of [recipient, district, street, notes ?? ""]) {
-    if (maskContactInfo(v).masked) throw badRequest("Leave phone numbers and e-mail addresses out of the address.");
-  }
-  return { recipient, city, district, street, buildingNo, postalCode, additionalNo, shortCode, notes };
-}
-
-const addressBody = z.object({
-  recipient: z.string().max(60),
-  city: z.string().max(60),
-  district: z.string().max(60),
-  street: z.string().max(80),
-  buildingNo: z.string().max(10),
-  postalCode: z.string().max(10),
-  additionalNo: z.string().max(10).nullish(),
-  shortCode: z.string().max(12).nullish(),
-  notes: z.string().max(120).nullish(),
-});
+// The owner's private profile: how buyers may reach them directly (WhatsApp, calls), and adding a second way
+// to sign in (an e-mail to a phone account, or a phone to an e-mail account), each proven with a code.
 
 export async function profileRoutes(app: FastifyInstance) {
   app.get("/api/me/profile", async (req, reply) => {
     noStore(reply);
     const u = requireUser(req);
-    const row = await tx(actorOf(req), (db) => one(db, "SELECT address_enc, payout_enc, iban_last4 FROM users WHERE id = $1", [u.id]));
-    const payout = row?.payout_enc ? (JSON.parse(decrypt(row.payout_enc)) as { holderName: string; iban: string; bankCode: string }) : null;
-    return {
-      address: row?.address_enc ? (JSON.parse(decrypt(row.address_enc)) as Address) : null,
-      // The full IBAN never leaves the server again; the owner sees the bank and last 4 digits.
-      payout: payout ? { holderName: payout.holderName, bankCode: payout.bankCode, ibanLast4: row!.iban_last4 } : null,
-    };
+    const row = await tx(actorOf(req), (db) =>
+      one(db, "SELECT phone_last4, contact_whatsapp, contact_calls, contact_phone_last4 FROM users WHERE id = $1", [u.id]),
+    );
+    return { contact: contactView(row) };
   });
 
-  // Short address → full National Address, as the person types the 8th character.
-  app.get("/api/address/lookup", async (req, reply) => {
-    noStore(reply);
+  // Direct contact. Chat always works; a seller can also let buyers reach them on WhatsApp or by phone.
+  // The number used is the verified sign-in mobile, or a number typed here when the account has none.
+  app.put("/api/me/contact-prefs", async (req) => {
     const u = requireUser(req);
-    const { code } = parse(z.object({ code: z.string().max(12) }), req.query);
-    const shortCode = normalizeDigits(code).replace(/\s/g, "").toUpperCase();
-    if (!/^[A-Z]{4}\d{4}$/.test(shortCode)) throw badRequest("The short address is 4 letters and 4 numbers, like RRRD2929.");
-    await rateLimit([{ key: `addr:lookup:${u.id}:10m`, max: 30, windowSec: 600 }], "Too many attempts. Try again later.");
-    return addressLookup.lookup(shortCode, localeOf(req));
-  });
-
-  app.put("/api/me/address", async (req) => {
-    const u = requireUser(req);
-    const address = cleanAddress(parse(addressBody, req.body));
-    await tx(actorOf(req), (db) => db.query("UPDATE users SET address_enc = $2, updated_at = now() WHERE id = $1", [u.id, encrypt(JSON.stringify(address))]));
-    return { ok: true, address };
-  });
-
-  // A contact mobile for payment pages (Paylink needs one on the invoice). Not a sign-in method, so no code.
-  app.put("/api/me/pay-mobile", async (req) => {
-    const u = requireUser(req);
-    const e164 = normalizePhone(parse(z.object({ mobile: z.string().min(6).max(24) }), req.body).mobile);
-    await rateLimit([{ key: `paymobile:${u.id}:1h`, max: 10, windowSec: 3600 }], "Too many attempts. Try again later.");
-    await tx(actorOf(req), async (db) => {
-      await db.query("UPDATE users SET pay_mobile_enc = $2, updated_at = now() WHERE id = $1", [u.id, encrypt(e164)]);
-      await audit(db, { actorId: u.id, actorType: "user", action: "user.pay_mobile_set", targetType: "user", targetId: u.id, details: { last4: e164.slice(-4) }, ip: req.ip, requestId: req.id });
+    const body = parse(z.object({ whatsapp: z.boolean(), calls: z.boolean(), phone: z.string().min(6).max(24).nullish() }), req.body);
+    await rateLimit([{ key: `contactprefs:${u.id}:1h`, max: 20, windowSec: 3600 }], "Too many attempts. Try again later.");
+    const e164 = body.phone ? normalizePhone(body.phone) : null;
+    const row = await tx(actorOf(req), async (db) => {
+      const cur = await one(db, "SELECT phone_hash, contact_phone_enc FROM users WHERE id = $1", [u.id]);
+      if ((body.whatsapp || body.calls) && !cur.phone_hash && !cur.contact_phone_enc && !e164)
+        throw badRequest("Add the mobile number buyers should use.");
+      const r = await one(
+        db,
+        `UPDATE users SET contact_whatsapp = $2, contact_calls = $3,
+           contact_phone_enc = CASE WHEN $4::text IS NOT NULL THEN $4 ELSE contact_phone_enc END,
+           contact_phone_last4 = CASE WHEN $5::text IS NOT NULL THEN $5 ELSE contact_phone_last4 END, updated_at = now()
+         WHERE id = $1 RETURNING phone_last4, contact_whatsapp, contact_calls, contact_phone_last4`,
+        [u.id, body.whatsapp, body.calls, e164 ? encrypt(e164) : null, e164 ? e164.slice(-4) : null],
+      );
+      await audit(db, {
+        actorId: u.id,
+        actorType: "user",
+        action: "user.contact_prefs",
+        targetType: "user",
+        targetId: u.id,
+        details: { whatsapp: body.whatsapp, calls: body.calls, numberChanged: !!e164 },
+        ip: req.ip,
+        requestId: req.id,
+      });
+      return r;
     });
-    return { ok: true, last4: e164.slice(-4) };
-  });
-
-  app.delete("/api/me/address", async (req) => {
-    const u = requireUser(req);
-    await tx(actorOf(req), (db) => db.query("UPDATE users SET address_enc = NULL, updated_at = now() WHERE id = $1", [u.id]));
-    return { ok: true };
-  });
-
-  app.put("/api/me/payout", async (req) => {
-    const u = requireUser(req);
-    const body = parse(z.object({ holderName: text(0, 80), iban: z.string().max(40), confirm: z.literal(true) }), req.body);
-    if (body.holderName.length < 5 || body.holderName.split(" ").length < 2 || /\d/.test(body.holderName)) {
-      throw badRequest("Enter the account holder's full name, as the bank has it.");
-    }
-    const check = checkSaudiIban(body.iban);
-    if (!check.ok) {
-      throw badRequest(check.reason === "format" ? "A Saudi IBAN starts with SA and has 24 characters." : "This IBAN doesn't add up. Check each digit against your bank app.");
-    }
-    await tx(actorOf(req), async (db) => {
-      await db.query("UPDATE users SET payout_enc = $2, iban_last4 = $3, updated_at = now() WHERE id = $1", [
-        u.id,
-        encrypt(JSON.stringify({ holderName: body.holderName, iban: check.iban, bankCode: check.bankCode })),
-        check.iban.slice(-4),
-      ]);
-      await audit(db, { actorId: u.id, actorType: "user", action: "user.payout_updated", targetType: "user", targetId: u.id, details: { last4: check.iban.slice(-4) }, ip: req.ip, requestId: req.id });
-    });
-    return { ok: true, payout: { holderName: body.holderName, bankCode: check.bankCode, ibanLast4: check.iban.slice(-4) } };
+    invalidateCatalog();
+    return { ok: true, contact: contactView(row) };
   });
 
   // --- Add an e-mail address to the account ---
@@ -257,4 +176,17 @@ export async function profileRoutes(app: FastifyInstance) {
     });
     return { ok: true };
   });
+}
+
+type ContactRow = { phone_last4: string | null; contact_whatsapp: boolean; contact_calls: boolean; contact_phone_last4: string | null };
+
+/** What the owner sees of their direct-contact setup: which number buyers get, and whether it's verified. */
+function contactView(r: ContactRow) {
+  const last4 = r.phone_last4 ?? r.contact_phone_last4;
+  return {
+    whatsapp: r.contact_whatsapp,
+    calls: r.contact_calls,
+    number: last4 ? `•••• ${last4}` : null,
+    numberVerified: !!r.phone_last4,
+  };
 }

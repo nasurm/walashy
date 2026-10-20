@@ -1,18 +1,13 @@
 import { hostname } from "node:os";
-import { payments } from "./adapters/payments/index.js";
-import { redeliverPending } from "./adapters/payments/sandbox.js";
 import { shutdownOcr } from "./adapters/ai/ocr.js";
 import { smsProvider } from "./adapters/sms/index.js";
 import { config } from "./config.js";
 import { decrypt } from "./lib/crypto.js";
-import { SYSTEM, many, one, pool, tx } from "./lib/db.js";
-import { NOTIFY, moneyVar, notify } from "./lib/i18n.js";
+import { SYSTEM, one, pool, tx } from "./lib/db.js";
 import { enqueue, type JobType } from "./lib/jobs.js";
 import { log } from "./lib/logger.js";
-import { getFees } from "./lib/money.js";
 import { runExtraction } from "./modules/ai-pipeline.js";
-import { BEST_ORDER, ELIGIBLE, acceptOffer, applyPaymentEvent, cancelCheckout, expireUnpaidOfferOrder, quoteOffer } from "./modules/commerce.js";
-import { completeOrder } from "./modules/market.js";
+import { alertNewListing, alertPriceDrop, maintainListings } from "./modules/alerts.js";
 
 const WORKER_ID = `${hostname()}:${process.pid}`;
 const CONCURRENCY = 2;
@@ -29,105 +24,21 @@ export const handlers: Record<JobType, Handler> = {
     if (u?.phone_enc) await smsProvider.send(decrypt(u.phone_enc), u.locale === "ar" ? p.ar : p.en);
   },
 
-  // New authorized offer, or a listing changed: notify sellers and run seller-enabled auto-accept rules.
-  "offers.match": async (p) => {
-    const listings = await tx(SYSTEM, (db) =>
-      many(
-        db,
-        p.listingId
-          ? "SELECT * FROM listings WHERE id = $1 AND status = 'active'"
-          : "SELECT * FROM listings WHERE product_id = $1 AND status = 'active' ORDER BY published_at",
-        [p.listingId ?? p.productId],
-      ),
-    );
-    for (const l of listings) {
-      const best = await tx(SYSTEM, async (db) => {
-        const o = await one(db, `SELECT o.* FROM offers o, listings l WHERE l.id = $1 AND ${ELIGIBLE} ORDER BY ${BEST_ORDER} LIMIT 1`, [l.id]);
-        return o ? { offer: o, quote: quoteOffer(o, l, await getFees(db)) } : null;
-      });
-      if (!best) continue;
-      const rule =
-        l.auto_accept_enabled &&
-        best.quote.netPerUnitCents >= l.auto_accept_min_net_cents &&
-        (!l.auto_accept_delivery_only || best.quote.fulfillment === "delivery") &&
-        (!l.auto_accept_max_quantity || best.offer.quantity <= l.auto_accept_max_quantity);
-      if (rule) {
-        try {
-          await acceptOffer({ listingId: l.id, offerId: best.offer.id, sellerId: l.seller_id, by: "auto_rule" });
-          log.info({ listingId: l.id, offerId: best.offer.id }, "offer auto-accepted under seller rule");
-          continue;
-        } catch (err) {
-          log.info({ listingId: l.id, err: (err as Error).message }, "auto-accept skipped");
-        }
-      }
-      if (p.offerId && best.offer.id === p.offerId) {
-        await tx(SYSTEM, (db) =>
-          notify(db, l.seller_id, "offer.match", NOTIFY.offerMatch, { title: l.title, amount: moneyVar(best.offer.unit_price_cents, best.offer.currency) }, `/sell/${l.id}/offers`),
-        );
-      }
-    }
+  // A listing went live for the first time: saved-search alerts.
+  "alerts.new_listing": async (p) => {
+    const n = await alertNewListing(p.listingId);
+    if (n) log.info({ listingId: p.listingId, alerts: n }, "saved-search alerts sent");
   },
 
-  "offers.expire": async (p) => {
-    const ref = await tx(SYSTEM, async (db) => {
-      const o = await one(
-        db,
-        "UPDATE offers SET status = 'expired', updated_at = now() WHERE id = $1 AND status IN ('active', 'pending_authorization') AND expires_at <= now() RETURNING payment_id",
-        [p.offerId],
-      );
-      return o ? (await one(db, "SELECT provider_ref FROM payments WHERE id = $1", [o.payment_id]))?.provider_ref : null;
-    });
-    if (ref) await payments.cancel(ref);
+  // A live listing got cheaper: tell the people who saved it.
+  "alerts.price_drop": async (p) => {
+    await alertPriceDrop(p.listingId, p.wasCents);
   },
 
-  "checkout.expire": async (p) => cancelCheckout(p.checkoutId, "reservation_expired"),
-
-  // Pay-after-acceptance offers: the buyer's time to pay ran out.
-  "orders.expire_unpaid": async (p) => expireUnpaidOfferOrder(p.orderId),
-
-  // Catches missed webhooks: asks the provider for the truth and applies it as a synthetic event.
-  "payments.reconcile": async () => {
-    if (payments.isSandbox) await redeliverPending(30);
-    const stale = await tx(SYSTEM, (db) =>
-      many(db, "SELECT id, provider_ref, status, purpose FROM payments WHERE status IN ('created', 'authorized') AND provider_ref IS NOT NULL AND updated_at < now() - interval '2 minutes' LIMIT 100"),
-    );
-    for (const pay of stale) {
-      const remote = await payments.retrieve(pay.provider_ref);
-      if (!remote) continue;
-      const map: Record<string, string> = { authorized: "payment.authorized", succeeded: "payment.succeeded", failed: "payment.failed", expired: "payment.expired", cancelled: "payment.cancelled" };
-      const type = map[remote.status];
-      if (!type || remote.status === pay.status) continue;
-      await applyPaymentEvent({
-        id: `reconcile:${pay.provider_ref}:${remote.status}`,
-        type: type as any,
-        created: Math.floor(Date.now() / 1000),
-        data: { ref: pay.provider_ref, amount_cents: remote.amountCapturedCents || undefined, reason: "reconciled" },
-      });
-      log.info({ paymentId: pay.id, from: pay.status, to: remote.status }, "payment reconciled");
-    }
-  },
-
-  "payouts.process": async () => {
-    // Without a payout API (Paylink) due payouts stay pending: staff transfer to the seller and mark them paid.
-    if (!payments.features.apiPayouts) return;
-    const due = await tx(SYSTEM, (db) =>
-      many(
-        db,
-        `UPDATE payouts SET status = 'in_transit', updated_at = now()
-         WHERE id IN (SELECT po.id FROM payouts po JOIN orders o ON o.id = po.order_id
-                      WHERE po.status = 'pending' AND po.available_at <= now() AND o.status = 'completed'
-                      ORDER BY po.available_at LIMIT 50 FOR UPDATE OF po SKIP LOCKED)
-         RETURNING id, seller_id, amount_cents, currency`,
-      ),
-    );
-    for (const po of due) {
-      try {
-        await payments.payout({ payoutId: po.id, sellerId: po.seller_id, amountCents: po.amount_cents, currency: po.currency });
-      } catch (err) {
-        await tx(SYSTEM, (db) => db.query("UPDATE payouts SET status = 'pending', updated_at = now() WHERE id = $1 AND status = 'in_transit'", [po.id]));
-        throw err;
-      }
-    }
+  // Listing freshness: reminders before a listing expires, then expiry.
+  "maintenance.listings": async () => {
+    const r = await maintainListings();
+    if (r.expired || r.reminded) log.info(r, "listing freshness");
   },
 
   "maintenance.prune": async () => {
@@ -136,16 +47,13 @@ export const handlers: Record<JobType, Handler> = {
       await db.query("DELETE FROM otp_challenges WHERE created_at < now() - interval '2 days'");
       await db.query("DELETE FROM sessions WHERE expires_at < now() - interval '7 days' OR revoked_at < now() - interval '7 days'");
       await db.query("DELETE FROM jobs WHERE status = 'done' AND finished_at < now() - interval '7 days'");
-      // Buyer protection window: orders sent 14+ days ago without a complaint complete automatically.
-      const stale = await many(db, "SELECT * FROM orders WHERE status IN ('shipped', 'ready_for_pickup') AND shipped_at < now() - interval '14 days' LIMIT 100");
-      for (const o of stale) await completeOrder(db, o);
+      await db.query("DELETE FROM notifications WHERE read_at < now() - interval '90 days'");
     });
   },
 };
 
 const PERIODIC: { type: JobType; everySec: number }[] = [
-  { type: "payments.reconcile", everySec: 60 },
-  { type: "payouts.process", everySec: 300 },
+  { type: "maintenance.listings", everySec: 900 },
   { type: "maintenance.prune", everySec: 3600 },
 ];
 
@@ -202,7 +110,7 @@ export async function drainJobs(max = 100) {
 }
 
 async function main() {
-  log.info({ worker: WORKER_ID, ai: config.AI_PROVIDER, payments: payments.name }, "worker started");
+  log.info({ worker: WORKER_ID, ai: config.AI_PROVIDER }, "worker started");
   let stopping = false;
   const stop = async () => {
     stopping = true;

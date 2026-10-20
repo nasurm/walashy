@@ -2,23 +2,17 @@ import type { FastifyInstance } from "fastify";
 import { randomInt } from "node:crypto";
 import pg from "pg";
 import sharp from "sharp";
-import { setSandboxDeliverer } from "../src/adapters/payments/sandbox.js";
 import { buildApp } from "../src/app.js";
 import { totp } from "../src/lib/crypto.js";
 
 export const ORIGIN = "http://localhost:8080";
 let app: FastifyInstance | null = null;
 
-/** One app per test file; sandbox webhooks are delivered in-process through the real HTTP route. */
+/** One app per test file. */
 export async function getApp() {
   if (app) return app;
   app = await buildApp();
   await app.ready();
-  const a = app;
-  setSandboxDeliverer(async (raw, sig) => {
-    const r = await a.inject({ method: "POST", url: "/api/webhooks/payments/sandbox", headers: { "content-type": "application/json", "x-sandbox-signature": sig }, payload: raw });
-    return r.statusCode === 200;
-  });
   return app;
 }
 
@@ -204,19 +198,17 @@ export async function createPublishedListing(seller: Client, o: ListingOpts = {}
   return { id, productId: pub.json.productId as string };
 }
 
-/** Places an offer and completes the sandbox authorization step. */
-export async function placeOffer(buyer: Client, body: Record<string, unknown>, action: "approve" | "approve_fail_capture" = "approve") {
-  const r = await buyer.req("POST", "/api/offers", { minCondition: "good", quantity: 1, deliveryMode: "either", city: "Cairo", maxDeliveryFeeCents: 1000, expiresInHours: 24, ...body });
+/** Buyer opens a deal on a listing (optionally with a first message). */
+export async function openDeal(buyer: Client, listingId: string, message?: string) {
+  const r = await buyer.req("POST", "/api/conversations", { listingId, ...(message ? { message } : {}) });
   if (r.status !== 200) throw new Error(JSON.stringify(r.json));
-  await sandboxSubmit(r.json.authorizeUrl, action);
-  return r.json.offerId as string;
+  return r.json.id as string;
 }
 
-/** Submits the hosted sandbox payment page, as the buyer's browser would. */
-export async function sandboxSubmit(url: string, action: "approve" | "approve_fail_capture" | "decline" | "cancel") {
-  const a = await getApp();
-  const r = await a.inject({ method: "POST", url, headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, payload: `action=${action}` });
-  if (r.statusCode !== 302) throw new Error(`sandbox page returned ${r.statusCode}: ${r.body}`);
+export async function dealState(c: Client, id: string) {
+  const r = await c.req("GET", `/api/conversations/${id}/messages`);
+  if (r.status !== 200) throw new Error(JSON.stringify(r.json));
+  return r.json;
 }
 
 export async function listingRow(id: string) {

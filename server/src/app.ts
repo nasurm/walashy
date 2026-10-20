@@ -20,7 +20,8 @@ import { authRoutes } from "./modules/auth.js";
 import { profileRoutes } from "./modules/profile.js";
 import { catalogRoutes } from "./modules/catalog.js";
 import { listingRoutes } from "./modules/listings.js";
-import { marketRoutes } from "./modules/market.js";
+import { dealRoutes } from "./modules/deals.js";
+import { sellerRoutes } from "./modules/seller.js";
 import { socialRoutes } from "./modules/social.js";
 
 // Minimal in-process metrics, exposed in Prometheus text format at /metrics.
@@ -42,19 +43,14 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.decorateRequest("user", null);
 
-  // JSON bodies are kept raw as well, because webhook signatures are computed over the exact bytes.
   app.removeContentTypeParser("application/json");
-  app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
-    req.rawBody = body as string;
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => {
     if (!body) return done(null, {});
     try {
       done(null, JSON.parse(body as string));
     } catch {
       done(new AppError(400, "bad_json", "The request body isn't valid JSON."), undefined);
     }
-  });
-  app.addContentTypeParser("application/x-www-form-urlencoded", { parseAs: "string" }, (_req, body, done) => {
-    done(null, Object.fromEntries(new URLSearchParams(body as string)));
   });
 
   await app.register(cookie);
@@ -75,10 +71,9 @@ export async function buildApp(): Promise<FastifyInstance> {
     // One address for the site: www.walashy.com sends people to walashy.com, keeping the path.
     if (req.headers.host === `www.${publicHost}`) return reply.redirect(`${config.PUBLIC_URL.replace(/\/$/, "")}${req.url}`, 301);
 
-    // CSRF defence: state-changing requests must come from our own origin. Session cookies are
-    // also SameSite=Lax. Webhooks are authenticated by signature instead.
+    // CSRF defence: state-changing requests must come from our own origin. Session cookies are also SameSite=Lax.
     const unsafe = !["GET", "HEAD", "OPTIONS"].includes(req.method);
-    if (unsafe && !req.url.startsWith("/api/webhooks/")) {
+    if (unsafe) {
       const origin = req.headers.origin ?? (req.headers.referer ? new URL(req.headers.referer).origin : undefined);
       const self = `${req.protocol}://${req.headers.host}`;
       if (origin && origin !== self && !allowedOrigins.includes(origin)) {
@@ -141,7 +136,6 @@ export async function buildApp(): Promise<FastifyInstance> {
       `walashy_jobs_ready ${h.queue?.ready ?? -1}`,
       `walashy_jobs_failed ${h.queue?.failed ?? -1}`,
       `walashy_jobs_oldest_ready_seconds ${h.queue?.oldest_ready_sec ?? 0}`,
-      `walashy_payment_events_unprocessed ${h.queue?.unprocessed_events ?? -1}`,
       `walashy_db_pool_waiting ${h.pool.waiting}`,
       "",
     ].join("\n");
@@ -152,7 +146,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(catalogRoutes);
   await app.register(listingRoutes);
   await app.register(socialRoutes);
-  await app.register(marketRoutes);
+  await app.register(dealRoutes);
+  await app.register(sellerRoutes);
   await app.register(adminRoutes);
   await app.register(adminInsightRoutes);
   await app.register(adminCatalogRoutes);

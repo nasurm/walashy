@@ -1,7 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import { publicMediaUrl, storage, verifyMediaSignature } from "../adapters/storage/index.js";
-import { payments } from "../adapters/payments/index.js";
 import { config } from "../config.js";
 import { cached } from "../lib/cache.js";
 import { ANON, SYSTEM, many, one, tx, type Db } from "../lib/db.js";
@@ -10,6 +9,8 @@ import { actorOf, idParam, noStore, parse } from "../http.js";
 import { CONDITIONS, CONDITION_LABELS, publicSpecs } from "./listing-rules.js";
 import { parseQuery } from "./search-parse.js";
 import { catalogTree, openCategories, type CategoryNode } from "../lib/taxonomy.js";
+import { guideKey, priceGuides, verdict } from "../lib/price-guide.js";
+import { trustOf } from "../lib/trust.js";
 
 const csv = (max: number) =>
   z
@@ -37,6 +38,35 @@ const searchQuery = z.object({
   limit: z.coerce.number().int().min(1).max(192).default(48),
 });
 
+/** Search parameters (from the URL, or a saved search) → filters. Shared by the store and saved-search alerts. */
+export async function filtersFrom(raw: unknown): Promise<Filters> {
+  const p = parse(searchQuery, raw);
+  const parsed = parseQuery(p.q);
+  const open = await openCategories();
+  // The tab chosen, else what the words asked for ("macbook" → laptops), else the first open category.
+  const asked = p.category ?? parsed.category;
+  const category = asked && open.includes(asked) ? asked : (open[0] ?? null);
+  return {
+    terms: parsed.terms,
+    category,
+    closedCategory: asked && !open.includes(asked) ? asked : null,
+    brands: p.brand,
+    series: p.series,
+    models: p.model,
+    storages: p.storage,
+    maxPriceCents: p.maxPrice ?? parsed.maxPriceCents,
+    minPriceCents: p.minPrice ?? parsed.minPriceCents,
+    minCondition: p.minCondition ?? parsed.minCondition,
+    quantity: p.quantity ?? parsed.quantity ?? 1,
+    delivery: p.delivery ?? (parsed.delivery ? "delivery" : parsed.pickup ? "pickup" : "any"),
+    city: p.city?.trim() || undefined,
+    productId: p.productId,
+    sellerId: p.sellerId,
+    sort: p.sort,
+    limit: p.limit,
+  };
+}
+
 /** Public catalog data only, so responses are safe to share between users and cache in a CDN. */
 function publicCache(reply: FastifyReply, seconds: number) {
   reply.header("Cache-Control", `public, max-age=${seconds}, s-maxage=${seconds * 2}, stale-while-revalidate=60`);
@@ -50,10 +80,9 @@ export async function catalogRoutes(app: FastifyInstance) {
       currency: config.CURRENCY,
       country: config.COUNTRY,
       countryCode: config.DEFAULT_COUNTRY_CODE,
-      sandboxPayments: payments.isSandbox,
-      // Offers are paid once a seller accepts (no card hold with this provider), within this many hours.
-      offerPayLater: !payments.features.hold,
-      offerPaymentHours: config.OFFER_PAYMENT_HOURS,
+      // Walashy is free: no fees for buyers or sellers, and payment happens directly between them.
+      fees: false,
+      listingDays: config.LISTING_DAYS,
       // Off until an SMS provider is set up; people then sign in with e-mail only.
       phoneSignIn: config.OTP_PROVIDER !== "off",
       locales: ["ar", "en"],
@@ -68,65 +97,9 @@ export async function catalogRoutes(app: FastifyInstance) {
   });
 
   app.get("/api/catalog/search", async (req, reply) => {
-    const p = parse(searchQuery, req.query);
-    const parsed = parseQuery(p.q);
-    const open = await openCategories();
-    // The tab chosen, else what the words asked for ("macbook" → laptops), else the first open category.
-    const asked = p.category ?? parsed.category;
-    const category = asked && open.includes(asked) ? asked : (open[0] ?? null);
-    const f = {
-      terms: parsed.terms,
-      category,
-      closedCategory: asked && !open.includes(asked) ? asked : null,
-      brands: p.brand,
-      series: p.series,
-      models: p.model,
-      storages: p.storage,
-      maxPriceCents: p.maxPrice ?? parsed.maxPriceCents,
-      minPriceCents: p.minPrice ?? parsed.minPriceCents,
-      minCondition: p.minCondition ?? parsed.minCondition,
-      quantity: p.quantity ?? parsed.quantity ?? 1,
-      delivery: p.delivery ?? (parsed.delivery ? "delivery" : parsed.pickup ? "pickup" : "any"),
-      city: p.city?.trim() || undefined,
-      productId: p.productId,
-      sellerId: p.sellerId,
-      sort: p.sort,
-      limit: p.limit,
-    };
+    const f = await filtersFrom(req.query);
     publicCache(reply, 15);
     return cached(`search:${JSON.stringify(f)}`, 15_000, () => runSearch(f));
-  });
-
-  // What buyers want right now: active, authorized offers grouped by phone (public aggregates only).
-  app.get("/api/catalog/demand", async (_req, reply) => {
-    publicCache(reply, 30);
-    return cached("demand", 30_000, () =>
-      tx(SYSTEM, async (db) => {
-        const rows = await many(
-          db,
-          `SELECT pr.id, pr.brand, pr.model, pr.storage_gb, pr.new_price_cents,
-                  max(o.unit_price_cents) AS best_offer_cents, count(*)::int AS offer_count, sum(o.quantity)::int AS units,
-                  (SELECT min(l.price_cents) FROM listings l WHERE l.product_id = pr.id AND l.status = 'active') AS lowest_ask_cents
-           FROM offers o JOIN products pr ON pr.id = o.product_id
-           WHERE o.status = 'active' AND o.expires_at > now() AND pr.category = ANY($1)
-           GROUP BY pr.id ORDER BY count(*) DESC, max(o.unit_price_cents) DESC LIMIT 12`,
-          [await openCategories()],
-        );
-        return {
-          products: rows.map((r) => ({
-            productId: r.id,
-            brand: r.brand,
-            name: productName(r),
-            bestOfferCents: r.best_offer_cents,
-            offerCount: r.offer_count,
-            units: r.units,
-            lowestAskCents: r.lowest_ask_cents,
-            newPriceCents: r.new_price_cents,
-            currency: config.CURRENCY,
-          })),
-        };
-      }),
-    );
   });
 
   app.get("/api/catalog/listings/:id", async (req, reply) => {
@@ -139,16 +112,13 @@ export async function catalogRoutes(app: FastifyInstance) {
 
   app.get("/api/catalog/products/:id", async (req, reply) => {
     const { id } = parse(idParam, req.params);
-    const data = await tx(ANON, async (db) => {
+    const { condition } = parse(z.object({ condition: z.enum(CONDITIONS).default("good") }), req.query);
+    const data = await tx(SYSTEM, async (db) => {
       const p = await one(db, "SELECT id, category, brand, model, storage_gb, new_price_cents FROM products WHERE id = $1", [id]);
       if (!p) return null;
       const stats = await one(
         db,
-        `SELECT
-           (SELECT min(price_cents) FROM listings WHERE product_id = $1 AND status = 'active') AS lowest_ask_cents,
-           (SELECT count(*) FROM listings WHERE product_id = $1 AND status = 'active') AS listing_count,
-           (SELECT max(unit_price_cents) FROM offers WHERE product_id = $1 AND status = 'active' AND expires_at > now()) AS best_offer_cents,
-           (SELECT count(*) FROM offers WHERE product_id = $1 AND status = 'active' AND expires_at > now()) AS offer_count`,
+        `SELECT min(price_cents) AS lowest_ask_cents, count(*)::int AS listing_count FROM listings WHERE product_id = $1 AND status = 'active'`,
         [id],
       );
       return {
@@ -157,36 +127,46 @@ export async function catalogRoutes(app: FastifyInstance) {
         name: productName(p),
         newPriceCents: p.new_price_cents,
         lowestAskCents: stats.lowest_ask_cents,
-        bestOfferCents: stats.best_offer_cents,
         listingCount: stats.listing_count,
-        offerCount: stats.offer_count,
+        priceGuide: (await priceGuides(db, [{ productId: id, condition }])).get(guideKey(id, condition)) ?? null,
       };
     });
     if (!data) throw notFound();
-    publicCache(reply, 15);
+    publicCache(reply, 30);
     return data;
   });
 
   app.get("/api/sellers/:id", async (req, reply) => {
     const { id } = parse(idParam, req.params);
-    const data = await tx(ANON, async (db) => {
-      const s = await one(db, "SELECT id, display_name, city, seller_status, created_at FROM public_profiles WHERE id = $1", [id]);
+    const data = await tx(SYSTEM, async (db) => {
+      const s = await one(db, "SELECT id, display_name, city, seller_status, created_at, whatsapp, calls FROM public_profiles WHERE id = $1", [id]);
       if (!s) return null;
       const reviews = await many(
         db,
-        `SELECT r.rating, r.body, r.created_at, l.title FROM reviews r JOIN listings l ON l.id = r.listing_id
-         WHERE r.seller_id = $1 AND r.hidden_at IS NULL ORDER BY r.created_at DESC LIMIT 20`,
+        `SELECT r.rating, r.body, r.created_at, r.reviewer_role, l.title, p.display_name AS reviewer_name
+         FROM reviews r JOIN listings l ON l.id = r.listing_id LEFT JOIN public_profiles p ON p.id = r.reviewer_id
+         WHERE r.reviewee_id = $1 AND r.hidden_at IS NULL ORDER BY r.created_at DESC LIMIT 20`,
         [id],
       );
-      const agg = await sellerRating(db, id);
+      const trust = (await trustOf(db, [id])).get(id)!;
       return {
         id: s.id,
         displayName: s.display_name,
         city: s.city,
         verified: s.seller_status === "verified",
         memberSince: s.created_at,
-        rating: agg,
-        reviews: reviews.map((r) => ({ rating: r.rating, body: r.body, createdAt: r.created_at, item: r.title })),
+        contact: { whatsapp: s.whatsapp, calls: s.calls },
+        rating: trust.rating,
+        trust,
+        reviews: reviews.map((r) => ({
+          rating: r.rating,
+          body: r.body,
+          createdAt: r.created_at,
+          item: r.title,
+          // Reviews come from both sides of a deal: as a seller (from the buyer) or as a buyer (from the seller).
+          as: r.reviewer_role === "buyer" ? "seller" : "buyer",
+          by: r.reviewer_name ? firstName(r.reviewer_name) : null,
+        })),
       };
     });
     if (!data) throw notFound();
@@ -222,23 +202,27 @@ export async function catalogRoutes(app: FastifyInstance) {
     return reply.send(buf);
   });
 
-  // Favourite state is user-specific, so it lives outside the cacheable catalog responses.
+  // Favourite state and the viewer's own deal are user-specific, so they live outside the cacheable responses.
   app.get("/api/catalog/listings/:id/me", async (req, reply) => {
     noStore(reply);
     const { id } = parse(idParam, req.params);
-    if (!req.user) return { favorite: false, isOwner: false };
+    if (!req.user) return { favorite: false, isOwner: false, deal: null };
     return tx(actorOf(req), async (db) => {
       const fav = await one(db, "SELECT 1 FROM favorites WHERE user_id = $1 AND listing_id = $2", [req.user!.id, id]);
       const own = await one(db, "SELECT 1 FROM listings WHERE id = $1 AND seller_id = $2", [id, req.user!.id]);
-      return { favorite: !!fav, isOwner: !!own };
+      const deal = await one(db, "SELECT id, deal_status FROM conversations WHERE listing_id = $1 AND buyer_id = $2", [id, req.user!.id]);
+      return { favorite: !!fav, isOwner: !!own, deal: deal ? { id: deal.id, status: deal.deal_status } : null };
     });
   });
 }
 
+/** "Sara Al-Qahtani" → "Sara": reviews name the reviewer without their family name. */
+const firstName = (name: string) => name.trim().split(/\s+/)[0];
+
 export async function sellerRating(db: Db, sellerId: string) {
   const r = await one(
     db,
-    "SELECT round(avg(rating)::numeric, 1)::float AS avg, count(*)::int AS count FROM reviews WHERE seller_id = $1 AND hidden_at IS NULL",
+    "SELECT round(avg(rating)::numeric, 1)::float AS avg, count(*)::int AS count FROM reviews WHERE reviewee_id = $1 AND hidden_at IS NULL",
     [sellerId],
   );
   return { average: r.avg, count: r.count };
@@ -251,7 +235,7 @@ const productName = (p: { brand: string; model: string; storage_gb: number | nul
 const savingsPct = (price: number, newPrice: number | null, condition?: string) =>
   newPrice && newPrice > price && condition !== "for_parts" ? Math.round((1 - price / newPrice) * 100) : null;
 
-type Filters = {
+export type Filters = {
   terms: string[];
   category: string | null;
   /** A category the search asked for that isn't open, so the app can say so instead of showing something else. */
@@ -273,7 +257,7 @@ type Filters = {
 };
 
 /** WHERE clause for a search. Facets reuse it without their own filter, so counts show what each choice would add. */
-function searchWhere(f: Filters, skip: { storage?: boolean } = {}) {
+export function searchWhere(f: Filters, skip: { storage?: boolean } = {}) {
   const where = ["l.status = 'active'", "l.quantity_available >= $1", "l.category = $2"];
   const params: unknown[] = [f.quantity, f.category];
   if (f.closedCategory || !f.category) where.push("false");
@@ -328,16 +312,21 @@ function browseTabs(tree: CategoryNode[], category: string | null) {
   };
 }
 
+/** A bumped listing counts as fresh as a new one. */
+const FRESH = "coalesce(l.bumped_at, l.published_at)";
+/** A price cut shows as "was X" for two weeks. */
+const RECENT_DROP = "l.previous_price_cents > l.price_cents AND l.price_changed_at > now() - interval '14 days'";
+
 async function runSearch(f: Filters) {
   const { where, params, rank } = searchWhere(f);
   const order =
     f.sort === "price"
-      ? "l.price_cents ASC, l.published_at DESC"
+      ? `l.price_cents ASC, ${FRESH} DESC`
       : f.sort === "savings"
-        ? "(CASE WHEN l.condition = 'for_parts' THEN NULL ELSE 1 - l.price_cents::float / nullif(pr.new_price_cents, 0) END) DESC NULLS LAST, l.published_at DESC"
+        ? `(CASE WHEN l.condition = 'for_parts' THEN NULL ELSE 1 - l.price_cents::float / nullif(pr.new_price_cents, 0) END) DESC NULLS LAST, ${FRESH} DESC`
         : f.sort === "best" && rank
-          ? `${rank} DESC, l.published_at DESC`
-          : "l.published_at DESC";
+          ? `${rank} DESC, ${FRESH} DESC`
+          : `${FRESH} DESC`;
   params.push(f.limit);
 
   return tx(ANON, async (db) => {
@@ -345,12 +334,13 @@ async function runSearch(f: Filters) {
       db,
       `SELECT l.id, l.title, l.category, l.brand, l.model, l.condition, l.price_cents, l.currency, l.quantity_available, l.city,
               l.pickup_available, l.delivery_available, l.delivery_fee_cents, l.delivery_days, l.product_id, l.published_at,
+              l.bumped_at, l.negotiable, CASE WHEN ${RECENT_DROP} THEN l.previous_price_cents END AS was_cents,
               pr.storage_gb, pr.new_price_cents,
-              p.display_name AS seller_name, p.seller_status, p.id AS seller_id,
+              p.display_name AS seller_name, p.seller_status, p.id AS seller_id, p.phone_verified, p.whatsapp,
               (SELECT m.id FROM media m WHERE m.listing_id = l.id AND m.kind = 'photo' AND m.is_public
                  ORDER BY m.position, m.created_at LIMIT 1) AS cover_id,
-              (SELECT round(avg(r.rating)::numeric, 1)::float FROM reviews r WHERE r.seller_id = l.seller_id AND r.hidden_at IS NULL) AS rating,
-              (SELECT count(*)::int FROM reviews r WHERE r.seller_id = l.seller_id AND r.hidden_at IS NULL) AS review_count
+              (SELECT round(avg(r.rating)::numeric, 1)::float FROM reviews r WHERE r.reviewee_id = l.seller_id AND r.hidden_at IS NULL) AS rating,
+              (SELECT count(*)::int FROM reviews r WHERE r.reviewee_id = l.seller_id AND r.hidden_at IS NULL) AS review_count
        FROM listings l JOIN public_profiles p ON p.id = l.seller_id JOIN products pr ON pr.id = l.product_id
        WHERE ${where}
        ORDER BY ${order} LIMIT $${params.length}`,
@@ -365,6 +355,11 @@ async function runSearch(f: Filters) {
       `SELECT pr.storage_gb AS gb, count(*)::int AS n FROM listings l JOIN products pr ON pr.id = l.product_id
        WHERE ${st.where} AND pr.storage_gb IS NOT NULL GROUP BY pr.storage_gb ORDER BY pr.storage_gb`,
       st.params,
+    );
+
+    // Fair-price verdicts for every card, from one pass over the market (needs completed deals: system role).
+    const guides = await tx(SYSTEM, (sys) =>
+      priceGuides(sys, rows.map((r) => ({ productId: r.product_id, condition: r.condition, excludeListingId: r.id }))),
     );
 
     return {
@@ -410,8 +405,20 @@ async function runSearch(f: Filters) {
           deliveryDays: r.delivery_days,
           productId: r.product_id,
           publishedAt: r.published_at,
+          bumpedAt: r.bumped_at,
+          negotiable: r.negotiable,
+          wasCents: r.was_cents,
+          priceVerdict: verdict(r.price_cents, guides.get(guideKey(r.product_id, r.condition, r.id)) ?? null),
           coverUrl: r.cover_id ? publicMediaUrl(r.cover_id, "thumb") : null,
-          seller: { id: r.seller_id, displayName: r.seller_name, verified: r.seller_status === "verified", rating: r.rating, reviewCount: r.review_count },
+          seller: {
+            id: r.seller_id,
+            displayName: r.seller_name,
+            verified: r.seller_status === "verified",
+            phoneVerified: r.phone_verified,
+            whatsapp: r.whatsapp,
+            rating: r.rating,
+            reviewCount: r.review_count,
+          },
           quote: { quantity: f.quantity, subtotalCents: subtotal, deliveryFeeCents: deliveryFee, totalCents: subtotal + deliveryFee, fulfillment: useDelivery ? "delivery" : "pickup" },
         };
       }),
@@ -423,18 +430,13 @@ async function listingDetail(id: string) {
   return tx(ANON, async (db) => {
     const l = await one(
       db,
-      `SELECT l.*, p.display_name AS seller_name, p.seller_status, p.city AS seller_city, p.created_at AS seller_since
+      `SELECT l.*, p.display_name AS seller_name, p.seller_status, p.city AS seller_city, p.created_at AS seller_since,
+              p.whatsapp, p.calls, CASE WHEN ${RECENT_DROP} THEN l.previous_price_cents END AS was_cents
        FROM listings l JOIN public_profiles p ON p.id = l.seller_id WHERE l.id = $1`,
       [id],
     );
-    if (!l || !["active", "sold_out"].includes(l.status)) return null;
+    if (!l || !["active", "reserved", "sold_out"].includes(l.status)) return null;
     const photos = await many(db, "SELECT * FROM media WHERE listing_id = $1 AND kind = 'photo' AND is_public ORDER BY position, created_at", [id]);
-    const rating = await sellerRating(db, l.seller_id);
-    const bestOffer = await one(
-      db,
-      `SELECT max(unit_price_cents) AS cents, count(*)::int AS n FROM offers WHERE product_id = $1 AND status = 'active' AND expires_at > now()`,
-      [l.product_id],
-    );
     const product = await one(db, "SELECT brand, model, storage_gb, new_price_cents FROM products WHERE id = $1", [l.product_id]);
     // Same phone from other sellers: the fastest way to see whether this price is fair.
     const others = await many(
@@ -445,6 +447,10 @@ async function listingDetail(id: string) {
        WHERE o.product_id = $1 AND o.id <> $2 AND o.status = 'active' ORDER BY o.price_cents LIMIT 6`,
       [l.product_id, id],
     );
+    const { guide, trust } = await tx(SYSTEM, async (sys) => ({
+      guide: (await priceGuides(sys, [{ productId: l.product_id, condition: l.condition, excludeListingId: id }])).get(guideKey(l.product_id, l.condition, id)) ?? null,
+      trust: (await trustOf(sys, [l.seller_id])).get(l.seller_id)!,
+    }));
     return {
       id: l.id,
       status: l.status,
@@ -458,6 +464,8 @@ async function listingDetail(id: string) {
       accessories: l.accessories,
       description: l.description,
       priceCents: l.price_cents,
+      wasCents: l.was_cents,
+      negotiable: l.negotiable,
       currency: l.currency,
       quantityAvailable: l.quantity_available,
       city: l.city,
@@ -467,10 +475,22 @@ async function listingDetail(id: string) {
       deliveryDays: l.delivery_days,
       aiAssisted: l.listing_mode === "ai",
       publishedAt: l.published_at,
+      bumpedAt: l.bumped_at,
+      viewCount: l.view_count,
       photos: photos.map((m) => ({ id: m.id, view: m.view, url: publicMediaUrl(m.id, "full"), thumbUrl: publicMediaUrl(m.id, "thumb"), width: m.width, height: m.height })),
-      seller: { id: l.seller_id, displayName: l.seller_name, verified: l.seller_status === "verified", city: l.seller_city, memberSince: l.seller_since, rating },
-      bestOfferCents: bestOffer?.cents ?? null,
-      offerCount: bestOffer?.n ?? 0,
+      seller: {
+        id: l.seller_id,
+        displayName: l.seller_name,
+        verified: l.seller_status === "verified",
+        city: l.seller_city,
+        memberSince: l.seller_since,
+        rating: trust.rating,
+        trust,
+      },
+      // How a buyer can reach the seller. Chat always works; the numbers themselves are revealed one at a time.
+      contact: { chat: true, whatsapp: l.whatsapp, calls: l.calls },
+      priceGuide: guide,
+      priceVerdict: verdict(l.price_cents, guide),
       brand: product?.brand ?? l.brand,
       storageGb: product?.storage_gb ?? null,
       newPriceCents: product?.new_price_cents ?? null,

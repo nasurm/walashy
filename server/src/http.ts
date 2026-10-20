@@ -18,7 +18,6 @@ export type SessionUser = {
 declare module "fastify" {
   interface FastifyRequest {
     user: SessionUser | null;
-    rawBody?: string;
   }
 }
 
