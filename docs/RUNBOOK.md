@@ -25,8 +25,8 @@ npm run down             # stop everything (data stays in the volumes)
 ```
 
 Health: `GET /healthz` (process up), `GET /readyz` (database reachable). Metrics in Prometheus text
-format at `GET /metrics` (host-only). The admin panel's Overview shows queue depth, failed jobs,
-unprocessed payment events and undelivered sandbox webhooks.
+format at `GET /metrics` (host-only). The admin panel's Overview shows queue depth and failed jobs.
+Walashy holds no money, so there are no payment webhooks or payouts to watch.
 
 ## Alerts worth setting up first
 
@@ -77,8 +77,12 @@ damaged.
 
 - **Suspected account takeover or abuse**: Admin → Users → Suspend (revokes sessions; audited).
 - **Bad listing**: Admin → Listings → Remove (hides photos immediately; seller is notified).
-- **Payment provider outage**: checkout returns a clear "payments unavailable" error and nothing is
-  charged; reservations release on their own after 15 minutes.
+- **A deal goes wrong between two people**: Admin → Deals shows every deal, its timeline and (for
+  moderators, audited) the conversation. "Unconfirmed handovers" flags deals where the seller says
+  they handed over and the buyer hasn't confirmed for 3 days. Walashy never held the money, so the
+  tools are the record, reports, hiding messages and suspending accounts.
+- **Listings piling up unanswered**: listings expire after `LISTING_DAYS` (30) unless renewed or
+  bumped; the `maintenance.listings` job reminds sellers 3 days before. Check it in Admin → System.
 - **AI provider outage or cost spike**: Admin → Settings → turn the AI assistant off, or lower the
   daily budget. Sellers fall back to manual entry automatically.
 - **Leaked secret**: rotate it in `.env` and restart. Rotating `DATA_ENCRYPTION_KEY` or

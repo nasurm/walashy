@@ -3,13 +3,10 @@ import type { Db } from "./db.js";
 export type JobType =
   | "ai.extract"
   | "notify.sms"
-  | "offers.match"
-  | "offers.expire"
-  | "checkout.expire"
-  | "orders.expire_unpaid"
-  | "payments.reconcile"
-  | "payouts.process"
-  | "maintenance.prune";
+  | "alerts.new_listing"
+  | "alerts.price_drop"
+  | "maintenance.prune"
+  | "maintenance.listings";
 
 /** Enqueue inside the caller's transaction, so a job exists only if the change it reacts to committed. */
 export async function enqueue(

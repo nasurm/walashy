@@ -16,7 +16,7 @@ describe("admin console", () => {
     expect(r.status).toBe(200);
     expect(r.json.range.interval).toBe("day");
     expect(r.json.series.length).toBeGreaterThanOrEqual(14);
-    for (const k of ["gmv_cents", "fees_cents", "orders", "new_users", "new_listings", "offers"]) {
+    for (const k of ["value_cents", "completed", "deals", "reveals", "views", "new_users", "new_listings"]) {
       expect(r.json.current).toHaveProperty(k);
       expect(r.json.previous).toHaveProperty(k);
     }
@@ -32,7 +32,7 @@ describe("admin console", () => {
     await createPublishedListing(seller, { model: `iPhone 13 ${tag}` });
     const s = await admin.req("GET", `/api/admin/search?q=${tag}`);
     expect(s.json.listings).toHaveLength(1);
-    expect(s.json.orders).toHaveLength(0); // plain text never matches order IDs
+    expect(s.json.deals).toHaveLength(0); // plain text never matches deal IDs
     const profile = await admin.req("GET", `/api/admin/users/${seller.id}`);
     expect(profile.status).toBe(200);
     expect(profile.json.listings.length).toBeGreaterThanOrEqual(1);

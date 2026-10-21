@@ -20,7 +20,6 @@ export type SessionUser = {
 declare module "fastify" {
   interface FastifyRequest {
     user: SessionUser | null;
-    rawBody?: string;
   }
 }
 
@@ -50,7 +49,7 @@ export function requireStaff(req: FastifyRequest, roles: StaffRole[] = ["moderat
   return u;
 }
 
-/** Changing sign-in details or the payout account needs a fresh code to the account's own e-mail or phone. */
+/** Changing sign-in details or the number buyers are sent to needs a fresh code to the account's own e-mail or phone. */
 export function requireReauth(req: FastifyRequest): SessionUser {
   const u = requireUser(req);
   if (!u.reauthFresh) throw new AppError(403, "reauth_required", "For your security, confirm it's you with a code first.");

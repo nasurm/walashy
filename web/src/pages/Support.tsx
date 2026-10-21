@@ -9,70 +9,82 @@ import { useAsync } from "../lib/useAsync";
 import { IconCamera, IconNext } from "../ui/icons";
 import { AsyncButton, Empty, ErrorState, Field, Loading, Notice, PageHeader, useToast } from "../ui/kit";
 
-// Help requests: problems with an order (the seller can read and reply) and questions to the Walashy team.
+// Help requests: problems with a deal (the other person can read and reply) and questions to the Walashy team.
 
-const ISSUE_REASONS = ["not_received", "not_as_described", "locked", "not_genuine", "damaged", "not_shipped", "other"] as const;
-const QUESTION_REASONS = ["payment", "account", "selling", "other"] as const;
+// What a buyer can report about the phone, and what either side can report about the other person.
+const BUYER_REASONS = ["not_as_described", "locked", "not_genuine", "damaged", "not_received", "no_show", "other"] as const;
+const SELLER_REASONS = ["no_show", "other"] as const;
+const QUESTION_REASONS = ["safety", "account", "selling", "other"] as const;
 
 type Ticket = {
-  id: string; refNo: number; kind: "order_issue" | "question"; reason: string; subject: string; status: "open" | "resolved" | "closed";
-  resolution: string | null; createdAt: string; role: "customer" | "seller" | "staff"; customerName: string | null; sellerName: string | null;
-  order: { id: string; status: string; totalCents: number; currency: string; items: string } | null;
+  id: string; refNo: number; kind: "deal_issue" | "question"; reason: string; subject: string; status: "open" | "resolved" | "closed";
+  // "customer" opened the request; "seller" is the other person in the deal (either side can open one).
+  resolution: string | null; createdAt: string; role: "customer" | "seller" | "staff"; customerName: string | null; otherName: string | null;
+  deal: { id: string; status: string; title: string; quantity: number; priceCents: number; currency: string; openedBy: "buyer" | "seller" } | null;
   messages: { id: string; authorRole: "customer" | "seller" | "staff" | "system"; authorName: string | null; body: string; createdAt: string }[];
   photos: { id: string; url: string; createdAt: string }[];
 };
 
-/** Buyer: report a problem with an order. Photos can be added on the next screen. */
+/** Either person in a deal: report a problem with it. Photos can be added on the next screen. */
 export function ReportProblem() {
   const { id } = useParams();
   const { t } = useI18n();
   const nav = useNavigate();
   const { me, loading } = useSession();
-  const order = useAsync(() => api<{ status: string; items: { title: string }[]; openIssue: { id: string } | null }>(`/api/orders/${id}`), [id]);
+  const deal = useAsync(
+    () => api<{ conversation: { listingTitle: string; role: "buyer" | "seller"; otherName: string }; deal: { canReport: boolean; openIssue: { id: string } | null } }>(`/api/conversations/${id}/messages`),
+    [id],
+  );
   const [reason, setReason] = useState<string>("");
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
-  if (!loading && !me) return <Navigate to={`/signin?next=/orders/${id}/problem`} replace />;
-  if (order.loading && !order.data) return <Loading />;
-  if (order.error || !order.data) return <ErrorState error={order.error} onRetry={order.reload} />;
-  if (order.data.openIssue) return <Navigate to={`/support/${order.data.openIssue.id}`} replace />;
-  // "Not sent yet" only makes sense before the seller marks it sent.
-  const reasons = ISSUE_REASONS.filter((r) => r !== "not_shipped" || order.data!.status === "paid");
+  if (!loading && !me) return <Navigate to={`/signin?next=/inbox/${id}/problem`} replace />;
+  if (deal.loading && !deal.data) return <Loading />;
+  if (deal.error || !deal.data) return <ErrorState error={deal.error} onRetry={deal.reload} />;
+  if (deal.data.deal.openIssue) return <Navigate to={`/support/${deal.data.deal.openIssue.id}`} replace />;
+  const { conversation: c } = deal.data;
+  const reasons = c.role === "buyer" ? BUYER_REASONS : SELLER_REASONS;
 
   return (
     <div style={{ maxWidth: 640, margin: "0 auto" }} className="stack-lg">
-      <PageHeader title={t("support.reportTitle")} back={`/orders/${id}`} />
-      <p className="muted" style={{ margin: 0 }} dir="auto">{order.data.items.map((i) => i.title).join(", ")}</p>
-      <Notice>{t("support.reportHint")}</Notice>
-      <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
-        <legend style={{ fontWeight: 650, marginBottom: "var(--s2)" }}>{t("support.whatsWrong")}</legend>
-        {reasons.map((r) => (
-          <label key={r} className="choice" style={{ flexDirection: "row", alignItems: "center", gap: "var(--s3)" }}>
-            <input type="radio" name="reason" value={r} checked={reason === r} onChange={() => setReason(r)} style={{ width: 20, height: 20 }} />
-            <span>{t(`support.reason.${r}` as MessageKey)}</span>
-          </label>
-        ))}
-      </fieldset>
-      <Field label={t("support.details")} hint={t("support.detailsHint")} error={error}>
-        {(fid, d) => <textarea id={fid} className="input" rows={5} value={body} onChange={(e) => setBody(e.target.value)} maxLength={2000} dir="auto" aria-describedby={d} />}
-      </Field>
-      <div className="sticky-cta">
-        <AsyncButton
-          className="btn primary block"
-          disabled={!reason || body.trim().length < 10}
-          onClick={async () => {
-            setError(null);
-            try {
-              const r = await api<{ id: string }>("/api/support", { body: { kind: "order_issue", orderId: id, reason, body } });
-              nav(`/support/${r.id}?new=1`, { replace: true });
-            } catch (e) {
-              setError((e as ApiError).message);
-            }
-          }}
-        >
-          {t("support.send")}
-        </AsyncButton>
-      </div>
+      <PageHeader title={t("support.reportTitle")} back={`/inbox/${id}`} />
+      <p className="muted" style={{ margin: 0 }} dir="auto">{c.listingTitle} · {c.otherName}</p>
+      {!deal.data.deal.canReport ? (
+        <Notice kind="warn">{t("support.reportClosed")} <Link to="/contact">{t("info.contact")}</Link></Notice>
+      ) : (
+        <>
+          <Notice>{t("support.reportHint")}</Notice>
+          <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+            <legend style={{ fontWeight: 650, marginBottom: "var(--s2)" }}>{t("support.whatsWrong")}</legend>
+            {reasons.map((r) => (
+              <label key={r} className="choice" style={{ flexDirection: "row", alignItems: "center", gap: "var(--s3)" }}>
+                <input type="radio" name="reason" value={r} checked={reason === r} onChange={() => setReason(r)} style={{ width: 20, height: 20 }} />
+                <span>{t(`support.reason.${r}` as MessageKey)}</span>
+              </label>
+            ))}
+          </fieldset>
+          <Field label={t("support.details")} hint={t("support.detailsHint")} error={error}>
+            {(fid, d) => <textarea id={fid} className="input" rows={5} value={body} onChange={(e) => setBody(e.target.value)} maxLength={2000} dir="auto" aria-describedby={d} />}
+          </Field>
+          <div className="sticky-cta">
+            <AsyncButton
+              className="btn primary block"
+              disabled={!reason || body.trim().length < 10}
+              onClick={async () => {
+                setError(null);
+                try {
+                  const r = await api<{ id: string }>("/api/support", { body: { kind: "deal_issue", conversationId: id, reason, body } });
+                  nav(`/support/${r.id}?new=1`, { replace: true });
+                } catch (e) {
+                  setError((e as ApiError).message);
+                }
+              }}
+            >
+              {t("support.send")}
+            </AsyncButton>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -143,7 +155,7 @@ const tone = (s: string) => (s === "open" ? "offer" : s === "resolved" ? "good" 
 export function SupportList() {
   const { t, date } = useI18n();
   const { me, loading: sLoading } = useSession();
-  const { data, error, loading, reload } = useAsync(() => (me ? api<{ tickets: (Omit<Ticket, "messages" | "photos" | "order"> & { orderId: string | null; lastMessageAt: string; lastAuthor: string })[] }>("/api/support") : Promise.resolve({ tickets: [] })), [me?.id]);
+  const { data, error, loading, reload } = useAsync(() => (me ? api<{ tickets: (Omit<Ticket, "messages" | "photos" | "deal"> & { conversationId: string | null; lastMessageAt: string; lastAuthor: string })[] }>("/api/support") : Promise.resolve({ tickets: [] })), [me?.id]);
   if (!sLoading && !me) return <Navigate to="/signin?next=/support" replace />;
   return (
     <div style={{ maxWidth: 720, margin: "0 auto" }}>
@@ -158,7 +170,7 @@ export function SupportList() {
                 <div className="t" dir="auto">#{tk.refNo} · {tk.subject || t(`support.reason.${tk.reason}` as MessageKey)}</div>
                 <div className="s">
                   <span className={`tag ${tone(tk.status)}`}>{t(`support.status.${tk.status}` as MessageKey)}</span>{" "}
-                  {tk.role === "seller" ? t("support.onYourSale") : t(`support.reason.${tk.reason}` as MessageKey)} · {date(tk.lastMessageAt)}
+                  {tk.role === "seller" ? t("support.onYourDeal") : t(`support.reason.${tk.reason}` as MessageKey)} · {date(tk.lastMessageAt)}
                 </div>
               </div>
               {tk.status === "open" && tk.lastAuthor === "staff" && <span className="badge-dot" style={{ position: "static" }}>1</span>}
@@ -197,12 +209,12 @@ export function SupportThread() {
         </div>
         <strong dir="auto">{tk.subject || t(`support.reason.${tk.reason}` as MessageKey)}</strong>
         <div className="small muted">{t(`support.reason.${tk.reason}` as MessageKey)}</div>
-        {tk.order && (
-          <Link to={`/orders/${tk.order.id}`} className="small" dir="auto">
-            {t("support.order")}: {tk.order.items} · {money(tk.order.totalCents, tk.order.currency)}
+        {tk.deal && (
+          <Link to={`/inbox/${tk.deal.id}`} className="small" dir="auto">
+            {t("support.deal")}: {tk.deal.quantity > 1 ? `${tk.deal.quantity} × ` : ""}{tk.deal.title} · {money(tk.deal.priceCents * tk.deal.quantity, tk.deal.currency)}
           </Link>
         )}
-        {tk.role === "seller" && <Notice>{t("support.sellerHint")}</Notice>}
+        {tk.role === "seller" && <Notice>{t("support.otherHint", { name: tk.customerName ?? "" })}</Notice>}
         {tk.resolution && tk.status !== "open" && <Notice kind="good">{tk.resolution}</Notice>}
       </section>
 

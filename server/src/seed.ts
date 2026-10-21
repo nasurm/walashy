@@ -3,23 +3,23 @@
  * is missing, so it is safe to run again and it never wipes data people created by hand.
  *   v1: demo users, a few listings, one authorized buyer offer, sample About screenshots.
  *   v2: phones-only catalog (laptops paused), ~40 phones across shops and private sellers, the same
- *       model from several sellers, new (retail) prices, buyer offers on many phones, completed
- *       orders with reviews so sellers have ratings.
+ *       model from several sellers, new (retail) prices.
  *   v3: current models (iPhone 17/Air/18 Pro, Galaxy S25/S26, Z Fold7) with the maker's colours and warranties;
  *       new prices come from device-library/devices.json.
+ *   v4: the direct marketplace (migration 017 starts the data over): open deals with price proposals,
+ *       completed deals with bills of sale and two-way reviews, WhatsApp and call contact for some
+ *       sellers, listing views, and a saved search.
  * Never run against production.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
-import { setSandboxDeliverer, SandboxPaymentProvider, sandboxPageAction } from "./adapters/payments/sandbox.js";
 import { storage } from "./adapters/storage/index.js";
 import { config } from "./config.js";
 import { encrypt, lookupHash, sha256 } from "./lib/crypto.js";
 import { SYSTEM, one, pool, tx } from "./lib/db.js";
 import { processPhoto } from "./lib/images.js";
 import { normalizePhone } from "./lib/phone.js";
-import { applyPaymentEvent } from "./modules/commerce.js";
 import { PHOTO_VIEWS, buildTitle, productSlug, storageGb, type Specs } from "./modules/listing-rules.js";
 import { syncCatalog } from "./lib/taxonomy.js";
 import { deviceImages, libraryPriceCents, syncLibraryPrices, viewOfImage } from "./lib/device-library.js";
@@ -29,7 +29,7 @@ if (config.NODE_ENV === "production") {
   process.exit(1);
 }
 
-const SEED_VERSION = 3;
+const SEED_VERSION = 4;
 // --refresh-photos: redo the seeded listings' photos (picks up pictures added to device-library/images).
 const refreshPhotos = process.argv.includes("--refresh-photos");
 
@@ -191,23 +191,17 @@ const LISTINGS: L[] = [
   { seller: "sara", brand: "Samsung", model: "Galaxy S26", storage: "256 GB", extra: { color: "White" }, condition: "good", accessories: [CABLE], price: 2649, qty: 1, delivery: true, fee: 20, color: "#eeeeec" },
 ];
 
-// Buyer offers (bids). Each is authorized through the sandbox, like a real card hold.
-const OFFERS: { buyer: UserKey; brand: string; model: string; gb: number; price: number; qty: number; cond: string; mode: "pickup" | "delivery" | "either"; city: string; fee: number; hours: number }[] = [
-  { buyer: "omar", brand: "Apple", model: "iPhone 13", gb: 128, price: 1500, qty: 2, cond: "good", mode: "either", city: "الرياض", fee: 25, hours: 72 },
-  { buyer: "majed", brand: "Apple", model: "iPhone 13", gb: 128, price: 1400, qty: 10, cond: "good", mode: "delivery", city: "الخبر", fee: 50, hours: 120 },
-  { buyer: "reem", brand: "Apple", model: "iPhone 15 Pro", gb: 256, price: 3100, qty: 1, cond: "like_new", mode: "delivery", city: "الرياض", fee: 30, hours: 48 },
-  { buyer: "reem", brand: "Apple", model: "iPhone 16 Pro Max", gb: 256, price: 4400, qty: 1, cond: "like_new", mode: "either", city: "الرياض", fee: 30, hours: 72 },
-  { buyer: "omar", brand: "Apple", model: "iPhone 16 Pro Max", gb: 512, price: 5200, qty: 1, cond: "like_new", mode: "either", city: "الرياض", fee: 30, hours: 96 },
-  { buyer: "omar", brand: "Apple", model: "iPhone 14 Pro", gb: 128, price: 2600, qty: 1, cond: "like_new", mode: "pickup", city: "الرياض", fee: 0, hours: 48 },
-  { buyer: "abdullah", brand: "Apple", model: "iPhone 11", gb: 128, price: 850, qty: 3, cond: "good", mode: "pickup", city: "جدة", fee: 0, hours: 72 },
-  { buyer: "majed", brand: "Samsung", model: "Galaxy A55", gb: 128, price: 1250, qty: 5, cond: "new", mode: "delivery", city: "الخبر", fee: 0, hours: 120 },
-  { buyer: "majed", brand: "Samsung", model: "Galaxy S24 Ultra", gb: 256, price: 3400, qty: 1, cond: "good", mode: "delivery", city: "الخبر", fee: 30, hours: 72 },
-  { buyer: "reem", brand: "Samsung", model: "Galaxy Z Flip5", gb: 256, price: 1900, qty: 1, cond: "good", mode: "delivery", city: "الرياض", fee: 30, hours: 48 },
-  { buyer: "abdullah", brand: "Google", model: "Pixel 8 Pro", gb: 128, price: 2400, qty: 1, cond: "good", mode: "delivery", city: "جدة", fee: 0, hours: 96 },
-  { buyer: "abdullah", brand: "Xiaomi", model: "Xiaomi 14", gb: 512, price: 2200, qty: 1, cond: "like_new", mode: "delivery", city: "جدة", fee: 0, hours: 72 },
+// Deals in progress: a buyer asked, sometimes proposed a price. [buyer, seller, model, message, proposed price or null]
+const OPEN_DEALS: [UserKey, UserKey, string, string, number | null][] = [
+  ["omar", "nile", "iPhone 13", "السلام عليكم، هل الجهاز متوفر؟ وكم نسبة البطارية؟", 1500],
+  ["majed", "nile", "iPhone 13", "أبغى ١٠ أجهزة للمكتب، هل فيه سعر للكمية؟", null],
+  ["reem", "jawal", "Galaxy Z Flip5", "هل الشاشة الداخلية فيها أي خط؟", 1900],
+  ["abdullah", "techhub", "Pixel 8 Pro", "Hi, is it still available? Can I pick it up today?", null],
+  ["omar", "khalid", "iPhone 14 Pro", "أقدر أشوفه بكرة بعد العصر؟", 2600],
 ];
 
-// Completed sales with reviews, so sellers carry real ratings. [seller, buyer, listing model, rating, review]
+// Completed deals (both sides confirmed) with the buyer's review, so sellers carry real ratings.
+// [seller, buyer, listing model, rating, review]
 const REVIEWS: [UserKey, UserKey, string, number, string][] = [
   ["nile", "omar", "iPhone 14", 5, "الجهاز مطابق للوصف تماماً، والتوصيل خلال يومين."],
   ["nile", "reem", "iPhone 11", 5, "تعامل راقي وسرعة في الرد."],
@@ -475,64 +469,114 @@ async function seedListings(ids: Record<UserKey, string>) {
   return listingByModel;
 }
 
-async function seedOffers(ids: Record<UserKey, string>) {
-  const provider = new SandboxPaymentProvider();
-  for (const o of OFFERS) {
-    const productId = await upsertProduct(o.brand, o.model, o.gb);
-    const exists = await tx(SYSTEM, (db) =>
-      one(db, "SELECT 1 FROM offers WHERE buyer_id = $1 AND product_id = $2 AND status IN ('active', 'pending_authorization')", [ids[o.buyer], productId]),
+/** Sellers who also take WhatsApp or calls. Everyone else is chat-only. */
+const CONTACT: Partial<Record<UserKey, { whatsapp: boolean; calls: boolean }>> = {
+  nile: { whatsapp: true, calls: true },
+  jawal: { whatsapp: true, calls: false },
+  techhub: { whatsapp: true, calls: true },
+  khalid: { whatsapp: true, calls: false },
+};
+
+const RECEIPT = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const code = () => Array.from({ length: 10 }, () => RECEIPT[Math.floor(Math.random() * RECEIPT.length)]).join("");
+
+async function seedContact(ids: Record<UserKey, string>) {
+  await tx(SYSTEM, async (db) => {
+    for (const [k, c] of Object.entries(CONTACT)) await db.query("UPDATE users SET contact_whatsapp = $2, contact_calls = $3 WHERE id = $1", [ids[k as UserKey], c!.whatsapp, c!.calls]);
+    // Listings go live with a full period ahead, and some people already looked at them.
+    await db.query(
+      `UPDATE listings SET expires_at = coalesce(published_at, now()) + interval '30 days', view_count = 20 + (abs(hashtext(id::text)) % 180)
+       WHERE status IN ('active', 'sold_out') AND expires_at IS NULL`,
     );
-    if (exists) continue;
-    const amount = o.price * 100 * o.qty + (o.mode === "pickup" ? 0 : o.fee * 100);
-    const created = await tx(SYSTEM, async (db) => {
-      const pay = await one(db, "INSERT INTO payments (provider, payer_id, purpose, capture_method, amount_cents, currency) VALUES ('sandbox', $1, 'offer', 'manual', $2, $3) RETURNING id", [ids[o.buyer], amount, config.CURRENCY]);
-      await db.query(
-        `INSERT INTO offers (buyer_id, product_id, min_condition, quantity, unit_price_cents, currency, delivery_mode, city, max_delivery_fee_cents, payment_id, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + make_interval(hours => $11))`,
-        [ids[o.buyer], productId, o.cond, o.qty, o.price * 100, config.CURRENCY, o.mode, o.city, o.mode === "pickup" ? 0 : o.fee * 100, pay.id, o.hours],
-      );
-      return pay.id as string;
-    });
-    const session = await provider.createCheckout({ paymentId: created, amountCents: amount, currency: config.CURRENCY, captureMethod: "manual", description: `Offer for ${o.brand} ${o.model}`, returnUrl: "/offers", expiresAt: new Date(Date.now() + 3_600_000) });
-    await tx(SYSTEM, (db) => db.query("UPDATE payments SET provider_ref = $2, checkout_url = $3 WHERE id = $1", [created, session.ref, session.checkoutUrl]));
-    await sandboxPageAction(session.ref, "approve");
-    console.log(`offer:   ${o.qty} × ${o.brand} ${o.model} ${o.gb} GB at ${o.price} SAR`);
-  }
+    // Two weeks of visits (one per visitor per day, like real tracking), so seller insights have a shape.
+    await db.query(
+      `INSERT INTO listing_events (listing_id, seller_id, kind, viewer_key, day, created_at)
+       SELECT l.id, l.seller_id, 'view', 'seed:' || g.v, (now() - make_interval(days => g.v % 14))::date, now() - make_interval(days => g.v % 14)
+       FROM listings l CROSS JOIN LATERAL generate_series(1, 6 + abs(hashtext(l.id::text)) % 30) AS g(v)
+       WHERE l.status = 'active'
+       ON CONFLICT DO NOTHING`,
+    );
+  });
 }
 
-/** Completed orders (outside the payment flow, as history) with the buyer's review. */
-async function seedReviews(ids: Record<UserKey, string>, listingByModel: Map<string, string>) {
+async function seedOpenDeals(ids: Record<UserKey, string>, listingByModel: Map<string, string>) {
+  for (const [i, [buyer, seller, model, text, price]] of OPEN_DEALS.entries()) {
+    const listingId = listingByModel.get(`${seller}:${model}`);
+    if (!listingId) continue;
+    await tx({ kind: "user", userId: ids[buyer] }, async (db) => {
+      const c = await one(
+        db,
+        `INSERT INTO conversations (listing_id, buyer_id, seller_id, created_at, last_message_at) VALUES ($1, $2, $3, now() - make_interval(hours => $4), now() - make_interval(hours => $4))
+         ON CONFLICT (listing_id, buyer_id) WHERE deal_status IN ('open', 'agreed', 'reserved') DO NOTHING RETURNING id`,
+        [listingId, ids[buyer], ids[seller], 2 + i * 3],
+      );
+      if (!c) return;
+      await db.query("INSERT INTO messages (conversation_id, sender_id, body, created_at) VALUES ($1, $2, $3, now() - make_interval(hours => $4))", [c.id, ids[buyer], text, 2 + i * 3]);
+      await tx(SYSTEM, (sys) =>
+        sys.query("INSERT INTO listing_events (listing_id, seller_id, actor_id, kind, viewer_key) VALUES ($1, $2, $3, 'chat', $4) ON CONFLICT DO NOTHING", [listingId, ids[seller], ids[buyer], `u:${ids[buyer]}`]),
+      );
+      if (price)
+        await db.query(
+          "INSERT INTO messages (conversation_id, sender_id, body, kind, meta, created_at) VALUES ($1, $2, 'proposal', 'proposal', $3, now() - make_interval(hours => $4))",
+          [c.id, ids[buyer], { priceCents: price * 100, quantity: 1, status: "open", by: "buyer" }, 1 + i * 3],
+        );
+    });
+  }
+  console.log(`open deals: ${OPEN_DEALS.length}`);
+}
+
+/** Completed deals (history: they don't touch today's stock), each with a bill of sale and reviews both ways. */
+async function seedCompletedDeals(ids: Record<UserKey, string>, listingByModel: Map<string, string>) {
   for (const [i, [seller, buyer, model, rating, body]] of REVIEWS.entries()) {
     const listingId = listingByModel.get(`${seller}:${model}`);
     if (!listingId) continue;
-    const done = await tx(SYSTEM, (db) => one(db, "SELECT 1 FROM reviews WHERE buyer_id = $1 AND listing_id = $2", [ids[buyer], listingId]));
-    if (done) continue;
-    const itemId = await tx(SYSTEM, async (db) => {
-      const l = await one(db, "SELECT title, price_cents FROM listings WHERE id = $1", [listingId]);
-      const fee = Math.round(l.price_cents * 0.05);
-      const order = await one(
+    const exists = await tx(SYSTEM, (db) => one(db, "SELECT 1 FROM conversations WHERE listing_id = $1 AND buyer_id = $2", [listingId, ids[buyer]]));
+    if (exists) continue;
+    const dealId = await tx(SYSTEM, async (db) => {
+      const l = await one(db, "SELECT price_cents FROM listings WHERE id = $1", [listingId]);
+      const agreed = Math.round((l.price_cents * (0.94 + (i % 4) * 0.02)) / 1000) * 1000;
+      const c = await one(
         db,
-        `INSERT INTO orders (buyer_id, seller_id, status, fulfillment, subtotal_cents, platform_fee_cents, seller_net_cents, currency, created_at, paid_at, completed_at)
-         VALUES ($1, $2, 'completed', 'delivery', $3, $4, $5, $6, now() - make_interval(days => $7), now() - make_interval(days => $7), now() - make_interval(days => $8)) RETURNING id`,
-        [ids[buyer], ids[seller], l.price_cents, fee, l.price_cents - fee, config.CURRENCY, 30 + i * 4, 26 + i * 4],
+        `INSERT INTO conversations (listing_id, buyer_id, seller_id, deal_status, quantity, agreed_price_cents, meetup_place, created_at, last_message_at,
+           seller_replied_at, agreed_at, seller_confirmed_at, buyer_confirmed_at, completed_at, receipt_code, checklist)
+         VALUES ($1, $2, $3, 'completed', 1, $4, $5, now() - make_interval(days => $6), now() - make_interval(days => $7),
+           now() - make_interval(days => $6) + interval '25 minutes', now() - make_interval(days => $6) + interval '3 hours',
+           now() - make_interval(days => $7), now() - make_interval(days => $7), now() - make_interval(days => $7), $8, $9) RETURNING id`,
+        [listingId, ids[buyer], ids[seller], agreed, "ردهة المجمع التجاري", 30 + i * 4, 28 + i * 4, code(),
+         { imei_match: true, accounts_removed: true, screen_touch: true, cameras: true, battery: true, charging: true }],
       );
-      const item = await one(db, "INSERT INTO order_items (order_id, listing_id, title, quantity, unit_price_cents) VALUES ($1, $2, $3, 1, $4) RETURNING id", [order.id, listingId, l.title, l.price_cents]);
-      return item.id as string;
+      return c.id as string;
     });
+    // Messages are written by their sender (row-level security), like in the app.
     await tx({ kind: "user", userId: ids[buyer] }, (db) =>
-      db.query("INSERT INTO reviews (order_item_id, buyer_id, seller_id, listing_id, rating, body) VALUES ($1, $2, $3, $4, $5, $6)", [itemId, ids[buyer], ids[seller], listingId, rating, body]),
+      db.query("INSERT INTO messages (conversation_id, sender_id, body, created_at) VALUES ($1, $2, $3, now() - make_interval(days => $4))", [dealId, ids[buyer], "السلام عليكم، الجهاز متوفر؟", 30 + i * 4]),
+    );
+    await tx({ kind: "user", userId: ids[seller] }, (db) =>
+      db.query("INSERT INTO messages (conversation_id, sender_id, body, created_at) VALUES ($1, $2, $3, now() - make_interval(days => $4) + interval '25 minutes')", [dealId, ids[seller], "وعليكم السلام، نعم متوفر.", 30 + i * 4]),
+    );
+    await tx({ kind: "user", userId: ids[buyer] }, (db) =>
+      db.query("INSERT INTO messages (conversation_id, sender_id, body, kind, created_at) VALUES ($1, $2, 'completed', 'event', now() - make_interval(days => $3))", [dealId, ids[buyer], 28 + i * 4]),
+    );
+    await tx({ kind: "user", userId: ids[buyer] }, (db) =>
+      db.query("INSERT INTO reviews (conversation_id, listing_id, reviewer_id, reviewee_id, reviewer_role, rating, body) VALUES ($1, $2, $3, $4, 'buyer', $5, $6)", [dealId, listingId, ids[buyer], ids[seller], rating, body]),
+    );
+    await tx({ kind: "user", userId: ids[seller] }, (db) =>
+      db.query("INSERT INTO reviews (conversation_id, listing_id, reviewer_id, reviewee_id, reviewer_role, rating, body) VALUES ($1, $2, $3, $4, 'seller', 5, $5)", [dealId, listingId, ids[seller], ids[buyer], "مشترٍ محترم وملتزم بالموعد."]),
     );
   }
-  console.log(`reviews: ${REVIEWS.length}`);
+  console.log(`completed deals: ${REVIEWS.length}`);
+}
+
+async function seedSavedSearch(ids: Record<UserKey, string>) {
+  await tx({ kind: "user", userId: ids.reem }, (db) =>
+    db.query(
+      "INSERT INTO saved_searches (user_id, label, query) SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM saved_searches WHERE user_id = $1)",
+      [ids.reem, "ايفون ١٥ برو أقل من ٣٥٠٠", { q: "iphone 15 pro", maxPrice: 350000 }],
+    ),
+  );
 }
 
 async function main() {
-  // Sandbox events are applied in-process while seeding (the API may not be running).
-  setSandboxDeliverer(async (raw) => {
-    await applyPaymentEvent(JSON.parse(raw));
-    return true;
-  });
-
   const state = await tx(SYSTEM, (db) => one(db, "SELECT (SELECT value FROM settings WHERE key = 'seeded') AS seeded, (SELECT value FROM settings WHERE key = 'seed_version') AS version"));
   const version = state?.version != null ? Number(state.version) : state?.seeded ? 1 : 0;
   if (version >= SEED_VERSION && !refreshPhotos) {
@@ -543,8 +587,10 @@ async function main() {
   const ids = await seedUsers();
   const listingByModel = await seedListings(ids);
   if (version < SEED_VERSION) {
-    await seedOffers(ids);
-    await seedReviews(ids, listingByModel);
+    await seedContact(ids);
+    await seedOpenDeals(ids, listingByModel);
+    await seedCompletedDeals(ids, listingByModel);
+    await seedSavedSearch(ids);
   }
 
   if (version === 0) {

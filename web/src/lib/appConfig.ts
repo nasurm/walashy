@@ -4,19 +4,15 @@ export type AppConfig = {
   currency: string;
   country: string;
   countryCode: string;
-  sandboxPayments: boolean;
-  /** Offers are paid after a seller accepts (the provider can't hold a card), within offerPaymentHours. */
-  offerPayLater: boolean;
-  offerPaymentHours: number;
+  /** Days a listing stays up before it needs renewing (bumping renews it too). */
+  listingDays: number;
   /** Phone-number sign-in; off until an SMS provider is set up. */
   phoneSignIn: boolean;
-  /** What the payment page offers: mada, visa_mastercard, apple_pay, stc_pay, tabby, tamara. */
-  paymentMethods: string[];
   /** WhatsApp Business number for support (+9665…), or null when none is set. */
   supportWhatsapp: string | null;
 };
 
-const DEFAULTS: AppConfig = { currency: "SAR", country: "SA", countryCode: "+966", sandboxPayments: true, offerPayLater: false, offerPaymentHours: 24, phoneSignIn: true, paymentMethods: [], supportWhatsapp: null };
+const DEFAULTS: AppConfig = { currency: "SAR", country: "SA", countryCode: "+966", listingDays: 30, phoneSignIn: true, supportWhatsapp: null };
 let cache: AppConfig | null = null;
 let pending: Promise<AppConfig> | null = null;
 

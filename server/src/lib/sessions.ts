@@ -7,7 +7,7 @@ export const SESSION_DAYS = 30;
 /** Staff sessions end after this long without a request, and their MFA must be redone this often. */
 export const STAFF_IDLE_MINUTES = 120;
 export const STAFF_MFA_HOURS = 12;
-/** How long a fresh code (re-check) unlocks changing sign-in details or the payout account. */
+/** How long a fresh code (re-check) unlocks changing sign-in details or the number buyers are sent to. */
 export const REAUTH_MINUTES = 10;
 
 export async function createSession(userId: string, ip: string, userAgent: string | undefined): Promise<string> {

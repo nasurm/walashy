@@ -20,8 +20,6 @@ const schema = z.object({
     .union([z.number(), z.string()])
     .transform((v) => (typeof v === "number" ? v : /^\d+$/.test(v) ? Number(v) : ["true", "1", "yes"].includes(v.toLowerCase()) ? 1 : 0))
     .default(0),
-  // Where the sandbox provider delivers webhooks: always the API directly, never through a public tunnel.
-  INTERNAL_API_URL: z.string().optional(),
   LOG_LEVEL: z.string().default("info"),
 
   DATABASE_URL: z.string().default("postgres://walashy_app:walashy_dev_app@127.0.0.1:5433/walashy"),
@@ -54,32 +52,12 @@ const schema = z.object({
   SMTP_PASS: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
 
-  PAYMENT_PROVIDER: z.enum(["sandbox", "paylink"]).default("sandbox"),
-  SANDBOX_WEBHOOK_SECRET: z.string().default(DEV_SECRET),
-  // Paylink (paylink.sa): API keys from my.paylink.sa → Settings. PAYLINK_WEBHOOK_SECRET is a long random
-  // value we choose; it goes into the webhook's Authorization header in the Paylink portal.
-  PAYLINK_API_ID: z.string().optional(),
-  PAYLINK_SECRET_KEY: z.string().optional(),
-  PAYLINK_ENV: z.enum(["live", "test"]).default("live"),
-  PAYLINK_WEBHOOK_SECRET: z.string().optional(),
-  // Offers without a card hold (Paylink): how long a buyer has to pay once the seller accepts.
-  OFFER_PAYMENT_HOURS: z.coerce.number().int().min(1).max(72).default(24),
-  // Payment methods the provider's page offers on your account, shown to buyers before they pay. Paylink accounts
-  // can enable mada, visa_mastercard, apple_pay, stc_pay, tabby and tamara; list only the ones yours has switched on.
-  PAYMENT_METHODS: z
-    .string()
-    .default("mada,visa_mastercard,apple_pay")
-    .transform((v) => v.split(",").map((x) => x.trim()).filter((x) => ["mada", "visa_mastercard", "apple_pay", "stc_pay", "tabby", "tamara"].includes(x))),
   CURRENCY: z.string().length(3).default("SAR"),
   COUNTRY: z.string().length(2).default("SA"),
-  PLATFORM_FEE_BPS: z.coerce.number().int().min(0).max(5000).default(500),
-  PLATFORM_FEE_FIXED_CENTS: z.coerce.number().int().min(0).default(0),
-  CHECKOUT_RESERVATION_MINUTES: z.coerce.number().int().default(15),
-  PAYOUT_HOLD_DAYS: z.coerce.number().int().default(3),
-  // Sent or ready-for-pickup orders complete on their own after this many days unless the buyer reported a problem.
-  ORDER_AUTO_COMPLETE_DAYS: z.coerce.number().int().min(3).max(60).default(14),
-  // Days past the listing's dispatch time before a buyer may cancel an order that hasn't been sent, for a full refund.
-  SHIP_GRACE_DAYS: z.coerce.number().int().min(0).max(30).default(2),
+  // How long a published listing stays up before it expires (renewing or bumping restarts it).
+  LISTING_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  // Limits on revealing sellers' WhatsApp numbers or phone numbers, per buyer per day.
+  CONTACT_REVEALS_PER_DAY: z.coerce.number().int().min(1).max(1000).default(40),
 
   AI_PROVIDER: z.enum(["local", "claude", "off"]).default("local"),
   ANTHROPIC_API_KEY: z.string().optional(),
@@ -88,11 +66,6 @@ const schema = z.object({
   AI_TIMEOUT_MS: z.coerce.number().int().default(45_000),
   AI_DAILY_BUDGET_CENTS: z.coerce.number().int().default(500),
   AI_USER_DAILY_LIMIT: z.coerce.number().int().default(20),
-
-  // Saudi National Address lookup by short address (e.g. RRRD2929). spl = Saudi Post (SPL) API; off = manual entry only.
-  ADDRESS_LOOKUP: z.enum(["off", "spl"]).default("off"),
-  SPL_API_KEY: z.string().optional(),
-  SPL_API_URL: z.string().default("https://apina.address.gov.sa/NationalAddress/"),
 
   ADMIN_PHONE: z.string().optional(),
   ADMIN_EMAIL: z.string().optional(),
@@ -118,7 +91,7 @@ function load(): Config {
   const cfg = parsed.data;
   if (cfg.NODE_ENV === "production") {
     const weak = (
-      ["DATA_ENCRYPTION_KEY", "LOOKUP_PEPPER", "MEDIA_SIGNING_KEY", "SANDBOX_WEBHOOK_SECRET"] as const
+      ["DATA_ENCRYPTION_KEY", "LOOKUP_PEPPER", "MEDIA_SIGNING_KEY"] as const
     ).filter((k) => cfg[k] === DEV_KEY || cfg[k] === DEV_SECRET);
     if (weak.length) {
       console.error(`Refusing to start in production with development secrets: ${weak.join(", ")}`);
@@ -132,11 +105,6 @@ function load(): Config {
       console.error("Refusing to start in production with EMAIL_PROVIDER=log (codes would be exposed).");
       process.exit(1);
     }
-    // The sandbox's hosted page marks any order paid without money moving; Paylink's test mode takes no real money.
-    if (cfg.PAYMENT_PROVIDER === "sandbox" || (cfg.PAYMENT_PROVIDER === "paylink" && cfg.PAYLINK_ENV === "test")) {
-      console.error("Refusing to start in production with test payments (PAYMENT_PROVIDER=sandbox or PAYLINK_ENV=test).");
-      process.exit(1);
-    }
     // The development database passwords are in this repository; set POSTGRES_PASSWORD and APP_DB_PASSWORD.
     const devDb = (["DATABASE_URL", "MIGRATION_DATABASE_URL"] as const).filter((k) => /walashy_dev_(app|owner)@/.test(cfg[k]));
     if (devDb.length) {
@@ -144,24 +112,9 @@ function load(): Config {
       process.exit(1);
     }
   }
-  if (cfg.ADDRESS_LOOKUP === "spl" && !cfg.SPL_API_KEY) {
-    console.error("ADDRESS_LOOKUP=spl needs SPL_API_KEY (free from the SPL developer portal).");
-    process.exit(1);
-  }
   if (cfg.EMAIL_PROVIDER === "smtp" && (!cfg.SMTP_USER || !cfg.SMTP_PASS)) {
     console.error("EMAIL_PROVIDER=smtp needs SMTP_USER and SMTP_PASS.");
     process.exit(1);
-  }
-  if (cfg.PAYMENT_PROVIDER === "paylink") {
-    const missing = (["PAYLINK_API_ID", "PAYLINK_SECRET_KEY", "PAYLINK_WEBHOOK_SECRET"] as const).filter((k) => !cfg[k]);
-    if (missing.length) {
-      console.error(`PAYMENT_PROVIDER=paylink needs ${missing.join(", ")}.`);
-      process.exit(1);
-    }
-    if ((cfg.PAYLINK_WEBHOOK_SECRET ?? "").length < 24) {
-      console.error("PAYLINK_WEBHOOK_SECRET must be at least 24 characters (openssl rand -hex 24).");
-      process.exit(1);
-    }
   }
   if (Buffer.from(cfg.DATA_ENCRYPTION_KEY, "base64").length !== 32) {
     console.error("DATA_ENCRYPTION_KEY must be 32 bytes, base64-encoded (openssl rand -base64 32).");

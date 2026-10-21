@@ -7,15 +7,15 @@ import { DataTable, Drawer, Facts, Pill, StatusFilter, useA, useReason } from ".
 import { useAdminCounts } from "./nav";
 
 // Help requests: problems buyers report on orders (the seller is in the thread) and questions to the team.
-// Refunds stay on the order (Orders → refund), so money moves in one place with its own checks.
+// Walashy holds no money, so there's nothing to refund here; staff act on accounts and listings from the user page.
 
 type Row = {
-  id: string; ref_no: number; kind: string; reason: string; subject: string; status: string; order_id: string | null; created_at: string;
-  last_message_at: string; resolution: string | null; customer_name: string; seller_name: string | null; last_author: string; photos: number;
+  id: string; ref_no: number; kind: string; reason: string; subject: string; status: string; conversation_id: string | null; created_at: string;
+  last_message_at: string; resolution: string | null; customer_name: string; other_name: string | null; last_author: string; photos: number;
 };
 type Thread = {
-  id: string; refNo: number; kind: string; reason: string; subject: string; status: string; resolution: string | null; customerName: string | null; sellerName: string | null;
-  order: { id: string; status: string; totalCents: number; currency: string; items: string } | null;
+  id: string; refNo: number; kind: string; reason: string; subject: string; status: string; resolution: string | null; customerName: string | null; otherName: string | null;
+  deal: { id: string; status: string; title: string; quantity: number; priceCents: number; currency: string; openedBy: "buyer" | "seller" } | null;
   messages: { id: string; authorRole: string; authorName: string | null; body: string; createdAt: string }[];
   photos: { id: string; url: string }[];
 };
@@ -56,7 +56,7 @@ export function SupportQueue() {
               { key: "reason", label: ta("reason"), value: (r) => r.reason, render: (r) => <Pill value={r.reason} /> },
               { key: "subject", label: ta("subject"), value: (r) => r.subject, render: (r) => <span dir="auto">{r.subject}</span> },
               { key: "customer_name", label: ta("customer") },
-              { key: "seller_name", label: ta("seller"), value: (r) => r.seller_name ?? "" },
+              { key: "other_name", label: ta("otherSide"), value: (r) => r.other_name ?? "" },
               { key: "last_author", label: ta("waitingOn"), value: (r) => r.last_author, render: (r) => (r.last_author === "staff" ? ta("waitingThem") : <strong>{ta("waitingUs")}</strong>) },
             ]}
           />
@@ -100,12 +100,13 @@ function ThreadPanel({ id, onChanged }: { id: string; onChanged: () => void }) {
           [ta("type"), <Pill key="k" value={tk.kind} />],
           [ta("reason"), status(tk.reason)],
           [ta("status"), <Pill key="s" value={tk.status} />],
-          [ta("customer"), tk.customerName ?? "—"],
-          ...(tk.sellerName ? [[ta("seller"), tk.sellerName] as [string, string]] : []),
-          ...(tk.order ? [[ta("orders"), <Link key="o" to={`/admin/orders?open=${tk.order.id}`}>{tk.order.items} · {money(tk.order.totalCents, tk.order.currency)} · {status(tk.order.status)}</Link>] as [string, React.ReactNode]] : []),
+          [ta("customer"), tk.customerName ? `${tk.customerName}${tk.deal ? ` (${status(tk.deal.openedBy)})` : ""}` : "—"],
+          ...(tk.otherName ? [[ta("otherSide"), tk.otherName] as [string, string]] : []),
+          ...(tk.deal ? [[ta("deals"), <Link key="d" to={`/admin/deals?open=${tk.deal.id}`}>{tk.deal.title} · {money(tk.deal.priceCents * tk.deal.quantity, tk.deal.currency)} · {status(tk.deal.status)}</Link>] as [string, React.ReactNode]] : []),
         ]}
       />
-      {tk.order && <Link className="btn sm" to={`/admin/orders?open=${tk.order.id}`}>{ta("openOrder")}</Link>}
+      {tk.deal && <Link className="btn sm" to={`/admin/deals?open=${tk.deal.id}`}>{ta("openDeal")}</Link>}
+      {tk.deal && <p className="tiny muted" style={{ margin: 0 }}>{ta("noRefundsDirect")}</p>}
       <ol className="support-thread">
         {tk.messages.map((m) => (
           <li key={m.id} className={`msg-${m.authorRole}${m.authorRole === "staff" ? " mine" : ""}`}>

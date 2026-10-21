@@ -27,7 +27,7 @@ psql("postgres", `DROP DATABASE IF EXISTS ${scratch}`);
 psql("postgres", `CREATE DATABASE ${scratch}`);
 run(["exec", "-T", "db", "pg_restore", "-U", user, "-d", scratch, "--no-owner", "--exit-on-error"], readFileSync(path.join(dir, "db.dump")));
 
-const tables = ["users", "listings", "media", "offers", "orders", "order_items", "payments", "payment_events", "audit_log", "schema_migrations"];
+const tables = ["users", "listings", "media", "conversations", "messages", "reviews", "listing_events", "saved_searches", "audit_log", "schema_migrations"];
 let ok = true;
 for (const t of tables) {
   const a = psql(scratch, `SELECT count(*) FROM ${t}`);
