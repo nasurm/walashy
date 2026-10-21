@@ -16,6 +16,7 @@ type Seller = {
   memberSince: string;
   rating: { average: number | null; count: number };
   reviews: { rating: number; body: string; createdAt: string; item: string }[];
+  business: { name: string; crNumber: string; vatNumber: string | null } | null;
 };
 
 export function SellerPage() {
@@ -48,6 +49,12 @@ export function SellerPage() {
             ) : t("listing.noReviews")}
             {" · "}{t("listing.memberSince", { d: date(s.memberSince, { month: "short", year: "numeric" }) })}
           </span>
+          {s.business && (
+            <span className="small muted">
+              {t("shop.registered")}: <span dir="auto">{s.business.name}</span> · {t("shop.cr")} <span dir="ltr">{s.business.crNumber}</span>
+              {s.business.vatNumber && <> · {t("shop.vat")} <span dir="ltr">{s.business.vatNumber}</span></>}
+            </span>
+          )}
         </div>
       </section>
 

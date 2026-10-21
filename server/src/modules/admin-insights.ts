@@ -174,6 +174,7 @@ export async function adminInsightRoutes(app: FastifyInstance) {
         db,
         `SELECT id, display_name, city, phone_last4, email_hash IS NOT NULL AS has_email, phone_hash IS NOT NULL AS has_phone, staff_role,
            seller_status, status, totp_enabled, locale, created_at, updated_at,
+           (SELECT row_to_json(b) FROM (SELECT business_name, cr_number, vat_number FROM seller_businesses WHERE user_id = u.id) b) AS business,
            (SELECT round(avg(rating)::numeric, 1)::float FROM reviews r WHERE r.seller_id = u.id AND r.hidden_at IS NULL) AS rating,
            (SELECT count(*)::int FROM reviews r WHERE r.seller_id = u.id AND r.hidden_at IS NULL) AS review_count,
            (SELECT coalesce(sum(subtotal_cents + delivery_fee_cents), 0)::bigint FROM orders o WHERE o.seller_id = u.id AND o.${PAID}) AS sold_cents,
@@ -223,7 +224,7 @@ export async function adminInsightRoutes(app: FastifyInstance) {
     const rows = await tx(actorOf(req), (db) =>
       many(
         db,
-        `SELECT p.id, p.category, p.brand, p.model, p.storage_gb, p.new_price_cents, p.created_at,
+        `SELECT p.id, p.category, p.brand, p.model, p.storage_gb, p.new_price_cents, p.new_price_by_staff, p.created_at,
            (SELECT count(*)::int FROM listings l WHERE l.product_id = p.id AND l.status = 'active') AS active_listings,
            (SELECT min(price_cents)::int FROM listings l WHERE l.product_id = p.id AND l.status = 'active' AND l.condition <> 'for_parts') AS lowest_ask_cents,
            (SELECT max(unit_price_cents)::int FROM offers o WHERE o.product_id = p.id AND o.status = 'active' AND o.expires_at > now()) AS best_offer_cents,
@@ -242,7 +243,7 @@ export async function adminInsightRoutes(app: FastifyInstance) {
       const before = await one(db, "SELECT new_price_cents FROM products WHERE id = $1", [id]);
       if (!before) throw notFound();
       // products accept updates only from the system role (RLS); the staff check above is the gate.
-      await tx(SYSTEM, (sys) => sys.query("UPDATE products SET new_price_cents = $2 WHERE id = $1", [id, body.newPriceCents]));
+      await tx(SYSTEM, (sys) => sys.query("UPDATE products SET new_price_cents = $2, new_price_by_staff = true WHERE id = $1", [id, body.newPriceCents]));
       await audit(db, staffEntry(req, "admin.product.new_price", "product", id, { before: before.new_price_cents, after: body.newPriceCents }));
     });
     invalidateCatalog();

@@ -125,6 +125,7 @@ export function Moderation() {
         )
       ) : (
         <section className="panel">
+          <p className="small muted" style={{ margin: "0 0 8px" }}>{ta("verifyCheckHint")}</p>
           <DataTable
             id="mod-verify"
             rows={pending.data?.users ?? []}
@@ -135,6 +136,9 @@ export function Moderation() {
             columns={[
               { key: "display_name", label: ta("name"), render: (u) => <Link to={`/admin/users?open=${u.id}`}>{u.display_name}</Link>, value: (u) => u.display_name },
               { key: "city", label: ta("city") },
+              { key: "business_name", label: ta("business"), value: (u) => u.business_name ?? "", render: (u) => (u.business_name ? <span dir="auto">{u.business_name}</span> : <span className="muted">{ta("individual")}</span>) },
+              { key: "cr_number", label: ta("crNumber"), value: (u) => u.cr_number ?? "", render: (u) => (u.cr_number ? <span dir="ltr">{u.cr_number}</span> : "—") },
+              { key: "vat_number", label: ta("vatNumber"), value: (u) => u.vat_number ?? "", render: (u) => (u.vat_number ? <span dir="ltr">{u.vat_number}</span> : "—") },
               { key: "active_listings", label: ta("activeListings"), align: "end" },
               { key: "sales", label: ta("sales"), align: "end" },
               { key: "created_at", label: ta("joined"), value: (u) => u.created_at, render: (u) => when(u.created_at) },

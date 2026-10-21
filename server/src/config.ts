@@ -64,12 +64,22 @@ const schema = z.object({
   PAYLINK_WEBHOOK_SECRET: z.string().optional(),
   // Offers without a card hold (Paylink): how long a buyer has to pay once the seller accepts.
   OFFER_PAYMENT_HOURS: z.coerce.number().int().min(1).max(72).default(24),
+  // Payment methods the provider's page offers on your account, shown to buyers before they pay. Paylink accounts
+  // can enable mada, visa_mastercard, apple_pay, stc_pay, tabby and tamara; list only the ones yours has switched on.
+  PAYMENT_METHODS: z
+    .string()
+    .default("mada,visa_mastercard,apple_pay")
+    .transform((v) => v.split(",").map((x) => x.trim()).filter((x) => ["mada", "visa_mastercard", "apple_pay", "stc_pay", "tabby", "tamara"].includes(x))),
   CURRENCY: z.string().length(3).default("SAR"),
   COUNTRY: z.string().length(2).default("SA"),
   PLATFORM_FEE_BPS: z.coerce.number().int().min(0).max(5000).default(500),
   PLATFORM_FEE_FIXED_CENTS: z.coerce.number().int().min(0).default(0),
   CHECKOUT_RESERVATION_MINUTES: z.coerce.number().int().default(15),
   PAYOUT_HOLD_DAYS: z.coerce.number().int().default(3),
+  // Sent or ready-for-pickup orders complete on their own after this many days unless the buyer reported a problem.
+  ORDER_AUTO_COMPLETE_DAYS: z.coerce.number().int().min(3).max(60).default(14),
+  // Days past the listing's dispatch time before a buyer may cancel an order that hasn't been sent, for a full refund.
+  SHIP_GRACE_DAYS: z.coerce.number().int().min(0).max(30).default(2),
 
   AI_PROVIDER: z.enum(["local", "claude", "off"]).default("local"),
   ANTHROPIC_API_KEY: z.string().optional(),
@@ -86,9 +96,15 @@ const schema = z.object({
 
   ADMIN_PHONE: z.string().optional(),
   ADMIN_EMAIL: z.string().optional(),
+  // Support: a WhatsApp Business number shown to customers (international format, e.g. +9665XXXXXXXX), and an
+  // inbox told about each new help request. Both optional.
+  SUPPORT_WHATSAPP: z.string().regex(/^\+\d{8,15}$/).optional(),
+  SUPPORT_NOTIFY_EMAIL: z.string().email().optional(),
   ERROR_WEBHOOK_URL: z.string().optional(),
   SERVE_WEB: bool.default(true),
   WEB_DIST: z.string().default("../web/dist"),
+  // devices.json (models, colours, new prices) and images/ (real product photos). See device-library/README.md.
+  DEVICE_LIBRARY_DIR: z.string().default("../device-library"),
 });
 
 export type Config = z.infer<typeof schema>;
@@ -114,6 +130,17 @@ function load(): Config {
     }
     if (cfg.EMAIL_PROVIDER === "log") {
       console.error("Refusing to start in production with EMAIL_PROVIDER=log (codes would be exposed).");
+      process.exit(1);
+    }
+    // The sandbox's hosted page marks any order paid without money moving; Paylink's test mode takes no real money.
+    if (cfg.PAYMENT_PROVIDER === "sandbox" || (cfg.PAYMENT_PROVIDER === "paylink" && cfg.PAYLINK_ENV === "test")) {
+      console.error("Refusing to start in production with test payments (PAYMENT_PROVIDER=sandbox or PAYLINK_ENV=test).");
+      process.exit(1);
+    }
+    // The development database passwords are in this repository; set POSTGRES_PASSWORD and APP_DB_PASSWORD.
+    const devDb = (["DATABASE_URL", "MIGRATION_DATABASE_URL"] as const).filter((k) => /walashy_dev_(app|owner)@/.test(cfg[k]));
+    if (devDb.length) {
+      console.error(`Refusing to start in production with the development database passwords (${devDb.join(", ")}). See README: "Rotating the database passwords".`);
       process.exit(1);
     }
   }

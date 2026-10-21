@@ -5,6 +5,7 @@ import { RIYAL, useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
 import { useFavorites } from "../lib/favorites";
 import { useRequireAuth } from "../lib/session";
+import { useAppConfig } from "../lib/appConfig";
 import { IconAlert, IconBack, IconCheck, IconHeart, IconInfo, IconMinus, IconPlus, IconScan, IconX } from "./icons";
 
 // ---------------------------------------------------------------------------
@@ -77,6 +78,29 @@ export function Notice({ kind = "info", children }: { kind?: "info" | "warn" | "
     <div className={`notice ${kind === "info" ? "" : kind}`} role={kind === "bad" ? "alert" : undefined}>
       <Icon size={20} />
       <div>{children}</div>
+    </div>
+  );
+}
+
+/** "Maker's warranty until Mar 2027" / "Seller warranty: 3 months". */
+export function WarrantyText({ w }: { w: Warranty | undefined }) {
+  const { t, date } = useI18n();
+  if (!w) return null;
+  return <>{w.type === "manufacturer" ? t("warranty.manufacturerUntil", { d: date(w.until!, { month: "short", year: "numeric" }) }) : t("warranty.sellerMonths", { n: w.months! })}</>;
+}
+
+/** The ways to pay this store's payment page offers, and "split it" when Tabby or Tamara is on. */
+export function PaymentMethods({ totalCents, currency }: { totalCents?: number; currency?: string }) {
+  const { t, money } = useI18n();
+  const { paymentMethods: m } = useAppConfig();
+  if (!m.length) return null;
+  const bnpl = ["tabby", "tamara"].filter((x) => m.includes(x));
+  return (
+    <div className="pay-methods small muted">
+      <span>{t("pay.methods")}: {m.map((x) => t(`pay.${x}` as MessageKey)).join(" · ")}</span>
+      {bnpl.length > 0 && totalCents ? (
+        <span>{t("pay.split", { amount: money(Math.ceil(totalCents / 4), currency ?? "SAR"), via: bnpl.map((x) => t(`pay.${x}` as MessageKey)).join(t("pay.or")) })}</span>
+      ) : null}
     </div>
   );
 }
@@ -249,11 +273,11 @@ export function CondTag({ c }: { c: string | null }) {
   );
 }
 
-export type PublicSpec = { key: string; label: string; value: string; fromAboutScreen?: boolean };
+export type PublicSpec = { key: string; label: string; value: string; valueAr?: string; hex?: string; fromAboutScreen?: boolean };
 
 /** Signature element: the device's own "About" screen, as a grouped list. */
 export function SpecList({ specs, aiAssisted }: { specs: PublicSpec[]; aiAssisted?: boolean }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   return (
     <section className="spec-list" aria-label={t("spec.aboutThisDevice")}>
       <div className="head">
@@ -267,7 +291,10 @@ export function SpecList({ specs, aiAssisted }: { specs: PublicSpec[]; aiAssiste
       {specs.map((s) => (
         <div className="spec-row" key={s.key}>
           <span className="k">{t(`spec.${s.key}` as MessageKey) ?? s.label}</span>
-          <span className="v" dir="auto">{s.value}</span>
+          <span className="v" dir="auto">
+            {s.hex && <span className="swatch" style={{ background: s.hex }} aria-hidden="true" />}
+            {locale === "ar" && s.valueAr ? s.valueAr : s.value}
+          </span>
           {s.fromAboutScreen && (
             <span className="src" title={t("spec.fromAbout")} aria-label={t("spec.fromAbout")}>
               <IconScan size={16} />
@@ -279,8 +306,11 @@ export function SpecList({ specs, aiAssisted }: { specs: PublicSpec[]; aiAssiste
   );
 }
 
+export type Warranty = { type: "manufacturer" | "seller"; until: string | null; months: number | null } | null;
+
 export type ListingSummary = {
   id: string;
+  warranty?: Warranty;
   title: string;
   brand?: string;
   storageGb?: number | null;
@@ -336,6 +366,7 @@ export function ListingCard({ l, index = 0, compact }: { l: ListingSummary; inde
           </div>
         )}
         {l.savingsPct ? <div className="save">{t("card.saveVsNew", { p: l.savingsPct })}</div> : null}
+        {l.warranty ? <div className="tiny muted"><IconCheck size={12} /> {t("warranty.badge")}</div> : null}
       </Link>
       <HeartButton id={l.id} title={l.title} />
     </div>

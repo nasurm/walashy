@@ -29,7 +29,7 @@ describe("offers and instant selling", () => {
     expect((await b1.req("GET", `/api/listings/${l.id}/offers`)).status).toBe(404);
   });
 
-  it("sells now only at the price the seller confirmed, and refuses if a better offer arrived", async () => {
+  it("sells now only at the price the seller confirmed, to whichever eligible offer the seller picks", async () => {
     const seller = await login();
     const l = await createPublishedListing(seller, { brand: "Google", model: model(), quantity: 1 });
     const [b1, b2] = await Promise.all([login(), login()]);
@@ -37,14 +37,14 @@ describe("offers and instant selling", () => {
     const seen = (await seller.req("GET", `/api/listings/${l.id}/offers`)).json.best;
     await placeOffer(b2, { productId: l.productId, unitPriceCents: 31000 });
 
-    const stale = await seller.req("POST", `/api/listings/${l.id}/sell-now`, { offerId: o1, expectedUnitPriceCents: seen.unitPriceCents, confirm: true });
-    expect(stale.status).toBe(409);
-    expect(stale.json.error.code).toBe("better_offer");
-    expect((await seller.req("POST", `/api/listings/${l.id}/sell-now`, { offerId: stale.json.error.details.bestOfferId, expectedUnitPriceCents: 31000 })).status).toBe(400); // no confirm
+    // A higher offer arriving doesn't stop the seller from selling to the one they chose (an unpaid high offer must
+    // never be able to block real ones), but the price must be the one they saw.
+    expect((await seller.req("POST", `/api/listings/${l.id}/sell-now`, { offerId: o1, expectedUnitPriceCents: 29000, confirm: true })).status).toBe(409);
+    expect((await seller.req("POST", `/api/listings/${l.id}/sell-now`, { offerId: o1, expectedUnitPriceCents: seen.unitPriceCents })).status).toBe(400); // no confirm
 
-    const ok = await seller.req("POST", `/api/listings/${l.id}/sell-now`, { offerId: stale.json.error.details.bestOfferId, expectedUnitPriceCents: 31000, confirm: true });
+    const ok = await seller.req("POST", `/api/listings/${l.id}/sell-now`, { offerId: o1, expectedUnitPriceCents: seen.unitPriceCents, confirm: true });
     expect(ok.status).toBe(200);
-    const order = (await b2.req("GET", `/api/orders/${ok.json.orderId}`)).json;
+    const order = (await b1.req("GET", `/api/orders/${ok.json.orderId}`)).json;
     expect(order.status).toBe("paid"); // captured from the authorization
     expect(order.fromOffer).toBe(true);
     expect((await listingRow(l.id)).status).toBe("sold_out");

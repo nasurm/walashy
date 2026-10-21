@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Actor } from "./lib/db.js";
 import { pickLocale, type Locale } from "./lib/text.js";
-import { badRequest, forbidden, unauthorized } from "./lib/errors.js";
+import { AppError, badRequest, forbidden, unauthorized } from "./lib/errors.js";
 
 export type SessionUser = {
   id: string;
@@ -10,6 +10,8 @@ export type SessionUser = {
   displayName: string;
   staffRole: "moderator" | "support" | "finance" | "admin" | null;
   mfaVerified: boolean;
+  /** A code was re-entered in this session within the last few minutes (see requireReauth). */
+  reauthFresh: boolean;
   totpEnabled: boolean;
   sellerStatus: string;
   locale: Locale;
@@ -45,6 +47,13 @@ export function requireStaff(req: FastifyRequest, roles: StaffRole[] = ["moderat
   const u = requireUser(req);
   if (!u.staffRole || !roles.includes(u.staffRole)) throw forbidden("This area is for Walashy staff.");
   if (!u.mfaVerified) throw forbidden("Verify with your authenticator app to continue.");
+  return u;
+}
+
+/** Changing sign-in details or the payout account needs a fresh code to the account's own e-mail or phone. */
+export function requireReauth(req: FastifyRequest): SessionUser {
+  const u = requireUser(req);
+  if (!u.reauthFresh) throw new AppError(403, "reauth_required", "For your security, confirm it's you with a code first.");
   return u;
 }
 

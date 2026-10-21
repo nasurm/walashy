@@ -471,6 +471,16 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 0.4); }
 .spec-row .src { color: var(--green); display: inline-flex; }
 .spec-row.uncertain { background: var(--warn-soft); }
 .spec-row .input { min-height: 40px; max-width: 60%; text-align: end; padding: 6px 10px; }
+/* Colour: the maker's colours as swatches, with the real product photo when the device library has one. */
+.swatch { display: inline-block; width: 16px; height: 16px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .18); vertical-align: -3px; margin-inline-end: 6px; flex: none; }
+.spec-row.color-row { flex-wrap: wrap; padding-block: var(--s3); }
+.spec-row.color-row .k { flex-basis: 100%; }
+.swatches { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.swatch-btn { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--tile-2); background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; }
+.swatch-btn .swatch { margin-inline-end: 8px; }
+.swatch-btn.on { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); font-weight: 600; }
+.swatch-btn:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.device-preview { display: block; width: 100%; max-height: 220px; object-fit: contain; margin-top: var(--s2); border-radius: var(--r-lg, 12px); background: var(--bg); }
 .scan-line { display: none; }
 
 /* ---- Product page ---- */
@@ -979,3 +989,59 @@ dialog.reason-dialog .label { display: block; margin-bottom: 6px; }
   .gsearch-kbd { display: none; }
   .admin-nav a, .seg button, .input.sm, select.input.sm, .btn.sm, .th-sort, .account-menu > a, .account-menu > button, .report-list button { min-height: 44px; }
 }
+
+/* Information pages (help, terms, privacy…) and the site footer */
+.info-page { max-width: 720px; margin-inline: auto; }
+.info-page h2 { font-size: 19px; font-weight: 700; margin: var(--s6) 0 var(--s2); }
+.info-page p { line-height: 1.75; margin: 0 0 var(--s3); color: var(--ink-2); }
+.info-page .info-intro { font-size: 17px; color: var(--ink); }
+.faq { border-radius: var(--r-xl); background: var(--tile); overflow: hidden; }
+.faq details + details { border-top: 1px solid var(--tile-2); }
+.faq summary { cursor: pointer; padding: var(--s4) var(--s5); font-weight: 600; min-height: 48px; list-style-position: inside; }
+.faq summary:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+.faq details p { padding: 0 var(--s5) var(--s4); margin: 0; }
+.info-more, .site-footer nav { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); }
+.info-more { margin-top: var(--s7); padding-top: var(--s4); border-top: 1px solid var(--line); }
+.info-more a, .site-footer a { color: var(--ink-2); text-decoration: none; font-size: 14px; min-height: 32px; display: inline-flex; align-items: center; }
+.info-more a:hover, .site-footer a:hover { color: var(--ink); text-decoration: underline; }
+.site-footer { margin-top: var(--s7); padding-top: var(--s5); border-top: 1px solid var(--line); display: grid; gap: var(--s3); }
+
+/* Help request thread */
+.support-thread { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s3); }
+.support-thread li { display: grid; gap: 4px; justify-items: start; }
+.support-thread li.mine { justify-items: end; }
+.support-thread .bubble { max-width: 85%; padding: var(--s3) var(--s4); border-radius: var(--r-lg); background: var(--tile); white-space: pre-wrap; line-height: 1.6; }
+.support-thread li.mine .bubble { background: var(--ink); color: var(--bg); }
+.support-thread li.msg-staff .bubble { background: var(--green-soft); color: var(--ink); }
+.support-thread li.msg-system { justify-items: center; }
+.support-thread li.msg-system .bubble { background: none; color: var(--grey); font-size: 13px; padding: 0; }
+
+.pay-methods { display: grid; gap: 2px; }
+.btn.whatsapp { background: #25d366; color: #0b2e13; border-color: transparent; }
+
+/* Sell: device picker (brand → model → storage → colour) */
+.pick-q { font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -0.2px; }
+.answer-chips:empty { display: none; }
+.search-field { position: relative; display: flex; align-items: center; }
+.search-field > svg { position: absolute; inset-inline-start: 14px; color: var(--grey); pointer-events: none; }
+.search-field .input { padding-inline-start: 42px; }
+.search-field .btn { position: absolute; inset-inline-end: 4px; }
+.pick-group { display: grid; gap: var(--s2); }
+.series-head { font-size: 13px; font-weight: 600; color: var(--grey); margin: 0; text-align: start; }
+.pick-list { display: grid; background: var(--tile); border-radius: var(--r-xl); overflow: hidden; }
+.pick-row { display: flex; align-items: center; gap: var(--s3); min-height: 56px; padding: var(--s3) var(--s4); background: none; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.pick-row:last-child { border-bottom: 0; }
+.pick-row:hover { background: var(--tile-2); }
+.pick-row:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+.pick-row .t { flex: 1; display: grid; min-width: 0; }
+.pick-row .t span { font-size: 13px; color: var(--grey); }
+.pick-row[aria-pressed="true"] { font-weight: 600; }
+.detect-card { display: flex; align-items: center; gap: var(--s3); width: 100%; padding: var(--s4); border-radius: var(--r-lg); border: 1px solid var(--ink); background: var(--bg); color: var(--ink); font: inherit; text-align: start; cursor: pointer; }
+.detect-card .t { display: grid; }
+.detect-card .t span { font-size: 13px; color: var(--grey); }
+.color-choice { flex-direction: row; align-items: center; gap: var(--s3); }
+.color-choice strong { font-weight: 500; }
+.color-choice[aria-checked="true"] strong { font-weight: 600; }
+.swatch.big { width: 28px; height: 28px; margin: 0; }
+.price-hint { display: grid; gap: var(--s2); }
+.search-field input::-webkit-search-cancel-button { display: none; }

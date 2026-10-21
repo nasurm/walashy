@@ -1,4 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { readFile } from "node:fs/promises";
+import sharp from "sharp";
 import { z } from "zod";
 import { publicMediaUrl, storage, verifyMediaSignature } from "../adapters/storage/index.js";
 import { payments } from "../adapters/payments/index.js";
@@ -8,8 +10,10 @@ import { ANON, SYSTEM, many, one, tx, type Db } from "../lib/db.js";
 import { notFound } from "../lib/errors.js";
 import { actorOf, idParam, noStore, parse } from "../http.js";
 import { CONDITIONS, CONDITION_LABELS, publicSpecs } from "./listing-rules.js";
+import { warrantyView } from "./listings.js";
 import { parseQuery } from "./search-parse.js";
 import { catalogTree, openCategories, type CategoryNode } from "../lib/taxonomy.js";
+import { colorInfo, deviceImages, devicesFor, findDevice, library, libraryPriceCents, matchColor } from "../lib/device-library.js";
 
 const csv = (max: number) =>
   z
@@ -34,6 +38,8 @@ const searchQuery = z.object({
   productId: z.uuid().optional(),
   sellerId: z.uuid().optional(),
   sort: z.enum(["best", "price", "newest", "savings"]).default("best"),
+  color: csv(8),
+  warranty: z.enum(["1"]).optional(),
   limit: z.coerce.number().int().min(1).max(192).default(48),
 });
 
@@ -57,6 +63,8 @@ export async function catalogRoutes(app: FastifyInstance) {
       // Off until an SMS provider is set up; people then sign in with e-mail only.
       phoneSignIn: config.OTP_PROVIDER !== "off",
       locales: ["ar", "en"],
+      paymentMethods: config.PAYMENT_METHODS,
+      supportWhatsapp: config.SUPPORT_WHATSAPP ?? null,
     };
   });
 
@@ -92,6 +100,8 @@ export async function catalogRoutes(app: FastifyInstance) {
       sellerId: p.sellerId,
       sort: p.sort,
       limit: p.limit,
+      colors: p.color,
+      warranty: p.warranty === "1",
     };
     publicCache(reply, 15);
     return cached(`search:${JSON.stringify(f)}`, 15_000, () => runSearch(f));
@@ -187,11 +197,84 @@ export async function catalogRoutes(app: FastifyInstance) {
         memberSince: s.created_at,
         rating: agg,
         reviews: reviews.map((r) => ({ rating: r.rating, body: r.body, createdAt: r.created_at, item: r.title })),
+        // A verified shop's registration, shown on its page as Saudi e-commerce rules expect.
+        business: s.seller_status === "verified" ? await sellerBusiness(db, s.id) : null,
       };
     });
     if (!data) throw notFound();
     publicCache(reply, 30);
     return data;
+  });
+
+  // The device library for the sell form: models with their storage options and the colours each comes in.
+  app.get("/api/catalog/devices", async (req, reply) => {
+    const { category } = parse(z.object({ category: z.enum(["phone", "laptop"]).default("phone") }), req.query);
+    publicCache(reply, 300);
+    return cached(`devices:${category}`, 60_000, async () => {
+      // A colour gets an image only when there's a photo of that colour; the model's default photo is `image`.
+      const img = (brand: string, model: string, color?: string) =>
+        deviceImages(category, brand, model, color, { exact: !!color }).length
+          ? `/api/catalog/device-image?${new URLSearchParams({ category, brand, model, ...(color ? { color } : {}) })}`
+          : null;
+      const brands = new Map<string, unknown[]>();
+      for (const d of devicesFor(category)) {
+        const list = brands.get(d.brand) ?? [];
+        list.push({
+          model: d.name,
+          storage: d.storage,
+          image: img(d.brand, d.name),
+          colors: d.colors.map((c) => ({ ...c, image: img(d.brand, d.name, c.en) })),
+          // The maker's price new in KSA for each storage size, for the seller's price hint.
+          newPriceCents: Object.fromEntries(Object.entries(d.prices ?? {}).map(([gb, sar]) => [gb, Math.round(Number(sar) * 100)])),
+        });
+        brands.set(d.brand, list);
+      }
+      return { asOf: library().asOf, brands: [...brands].map(([brand, models]) => ({ brand, models })) };
+    });
+  });
+
+  // What a phone sells for: its new price, and what sellers are asking for the same model and storage right now.
+  app.get("/api/catalog/price-hint", async (req, reply) => {
+    const q = parse(
+      z.object({ category: z.enum(["phone", "laptop"]).default("phone"), brand: z.string().min(1).max(60), model: z.string().min(1).max(80), storage: z.coerce.number().int().min(1).max(16_384) }),
+      req.query,
+    );
+    publicCache(reply, 120);
+    return cached(`price-hint:${q.category}:${q.brand.toLowerCase()}:${q.model.toLowerCase()}:${q.storage}`, 60_000, () =>
+      tx(ANON, async (db) => {
+        const r = await one(
+          db,
+          `SELECT count(*)::int AS count, min(l.price_cents)::int AS min, max(l.price_cents)::int AS max,
+             (percentile_cont(0.5) WITHIN GROUP (ORDER BY l.price_cents))::int AS median
+           FROM listings l JOIN products p ON p.id = l.product_id
+           WHERE l.status = 'active' AND l.condition <> 'for_parts' AND p.category = $1
+             AND lower(p.brand) = lower($2) AND lower(p.model) = lower($3) AND p.storage_gb = $4`,
+          [q.category, q.brand, q.model, q.storage],
+        );
+        return {
+          newPriceCents: libraryPriceCents(q.category, q.brand, q.model, q.storage),
+          listings: r.count ? { count: r.count, minCents: r.min, medianCents: r.median, maxCents: r.max } : null,
+        };
+      }),
+    );
+  });
+
+  // A real product photo from device-library/images, resized. Only files the library lookup finds can be served.
+  app.get("/api/catalog/device-image", async (req, reply) => {
+    const q = parse(
+      z.object({ category: z.enum(["phone", "laptop"]).default("phone"), brand: z.string().min(1).max(60), model: z.string().min(1).max(80), color: z.string().max(60).optional() }),
+      req.query,
+    );
+    const file = deviceImages(q.category, q.brand, q.model, q.color)[0];
+    if (!file) throw notFound();
+    const buf = await cached(`device-image:${file}`, 10 * 60_000, async () => {
+      const raw = await readFile(file);
+      return sharp(raw).rotate().resize({ width: 900, height: 900, fit: "inside", withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
+    });
+    reply.header("Cache-Control", "public, max-age=3600");
+    reply.header("Content-Type", "image/webp");
+    reply.header("X-Content-Type-Options", "nosniff");
+    return reply.send(buf);
   });
 
   // --- Media ---
@@ -235,6 +318,11 @@ export async function catalogRoutes(app: FastifyInstance) {
   });
 }
 
+async function sellerBusiness(db: Db, sellerId: string) {
+  const b = await one(db, "SELECT business_name, cr_number, vat_number FROM seller_businesses WHERE user_id = $1", [sellerId]);
+  return b && { name: b.business_name, crNumber: b.cr_number, vatNumber: b.vat_number };
+}
+
 export async function sellerRating(db: Db, sellerId: string) {
   const r = await one(
     db,
@@ -270,10 +358,12 @@ type Filters = {
   sellerId?: string;
   sort: string;
   limit: number;
+  colors: string[];
+  warranty: boolean;
 };
 
 /** WHERE clause for a search. Facets reuse it without their own filter, so counts show what each choice would add. */
-function searchWhere(f: Filters, skip: { storage?: boolean } = {}) {
+function searchWhere(f: Filters, skip: { storage?: boolean; color?: boolean } = {}) {
   const where = ["l.status = 'active'", "l.quantity_available >= $1", "l.category = $2"];
   const params: unknown[] = [f.quantity, f.category];
   if (f.closedCategory || !f.category) where.push("false");
@@ -308,6 +398,8 @@ function searchWhere(f: Filters, skip: { storage?: boolean } = {}) {
   if (f.city) add("l.city ILIKE ?", f.city);
   if (f.productId) add("l.product_id = ?", f.productId);
   if (f.sellerId) add("l.seller_id = ?", f.sellerId);
+  if (f.colors.length && !skip.color) add("lower(l.specs->'color'->>'value') = ANY(?)", f.colors.map((c) => c.toLowerCase()));
+  if (f.warranty) where.push("(l.warranty = 'seller' OR (l.warranty = 'manufacturer' AND l.warranty_until >= current_date))");
   return { where: where.join(" AND "), params, rank };
 }
 
@@ -345,6 +437,7 @@ async function runSearch(f: Filters) {
       db,
       `SELECT l.id, l.title, l.category, l.brand, l.model, l.condition, l.price_cents, l.currency, l.quantity_available, l.city,
               l.pickup_available, l.delivery_available, l.delivery_fee_cents, l.delivery_days, l.product_id, l.published_at,
+              l.warranty, l.warranty_until, l.warranty_months,
               pr.storage_gb, pr.new_price_cents,
               p.display_name AS seller_name, p.seller_status, p.id AS seller_id,
               (SELECT m.id FROM media m WHERE m.listing_id = l.id AND m.kind = 'photo' AND m.is_public
@@ -367,8 +460,20 @@ async function runSearch(f: Filters) {
       st.params,
     );
 
+    // Colours on sale for this search (ignoring the colour filter itself), with the maker's swatch and Arabic name.
+    const sc = searchWhere(f, { color: true });
+    const colorRows = await many(
+      db,
+      `SELECT min(l.specs->'color'->>'value') AS name, count(*)::int AS n FROM listings l JOIN products pr ON pr.id = l.product_id
+       WHERE ${sc.where} AND l.specs->'color'->>'value' IS NOT NULL GROUP BY lower(l.specs->'color'->>'value') ORDER BY count(*) DESC LIMIT 24`,
+      sc.params,
+    );
+    const colors = colorRows.map((r) => ({ name: r.name as string, count: r.n as number, ...colorInfo(r.name) }));
+
     return {
       filters: {
+        colors: f.colors,
+        warranty: f.warranty,
         terms: f.terms,
         category: f.category,
         brands: f.brands,
@@ -384,7 +489,7 @@ async function runSearch(f: Filters) {
       },
       total,
       notice: f.closedCategory === "laptop" ? "laptops_soon" : null,
-      facets: { ...browseTabs(await catalogTree(), f.category), storages: storages.map((r) => ({ gb: r.gb, count: r.n })) },
+      facets: { ...browseTabs(await catalogTree(), f.category), storages: storages.map((r) => ({ gb: r.gb, count: r.n })), colors },
       results: rows.map((r) => {
         const useDelivery = f.delivery === "delivery" || (!r.pickup_available && r.delivery_available);
         const subtotal = r.price_cents * f.quantity;
@@ -410,6 +515,7 @@ async function runSearch(f: Filters) {
           deliveryDays: r.delivery_days,
           productId: r.product_id,
           publishedAt: r.published_at,
+          warranty: warrantyView(r),
           coverUrl: r.cover_id ? publicMediaUrl(r.cover_id, "thumb") : null,
           seller: { id: r.seller_id, displayName: r.seller_name, verified: r.seller_status === "verified", rating: r.rating, reviewCount: r.review_count },
           quote: { quantity: f.quantity, subtotalCents: subtotal, deliveryFeeCents: deliveryFee, totalCents: subtotal + deliveryFee, fulfillment: useDelivery ? "delivery" : "pickup" },
@@ -419,7 +525,16 @@ async function runSearch(f: Filters) {
   });
 }
 
-async function listingDetail(id: string) {
+/** Colours the device library knows get their Arabic name and swatch, so buyers see "تيتانيوم صحراوي" in Arabic. */
+function withColorNames(category: string, brand: string, model: string, specs: ReturnType<typeof publicSpecs>) {
+  const device = findDevice(category, brand, model);
+  return specs.map((s) => {
+    const c = s.key === "color" && device ? matchColor(device, s.value) : null;
+    return c ? { ...s, value: c.en, valueAr: c.ar, hex: c.hex } : s;
+  });
+}
+
+export async function listingDetail(id: string) {
   return tx(ANON, async (db) => {
     const l = await one(
       db,
@@ -451,7 +566,7 @@ async function listingDetail(id: string) {
       title: l.title,
       category: l.category,
       productId: l.product_id,
-      specs: publicSpecs(l.specs),
+      specs: withColorNames(l.category, l.brand, l.model, publicSpecs(l.specs)),
       condition: l.condition,
       conditionLabel: CONDITION_LABELS[l.condition],
       defects: l.defects,
@@ -466,9 +581,14 @@ async function listingDetail(id: string) {
       deliveryFeeCents: l.delivery_fee_cents,
       deliveryDays: l.delivery_days,
       aiAssisted: l.listing_mode === "ai",
+      imeiRecorded: !!l.imei_hash,
+      warranty: warrantyView(l),
       publishedAt: l.published_at,
       photos: photos.map((m) => ({ id: m.id, view: m.view, url: publicMediaUrl(m.id, "full"), thumbUrl: publicMediaUrl(m.id, "thumb"), width: m.width, height: m.height })),
-      seller: { id: l.seller_id, displayName: l.seller_name, verified: l.seller_status === "verified", city: l.seller_city, memberSince: l.seller_since, rating },
+      seller: {
+        id: l.seller_id, displayName: l.seller_name, verified: l.seller_status === "verified", city: l.seller_city, memberSince: l.seller_since, rating,
+        business: l.seller_status === "verified" ? await sellerBusiness(db, l.seller_id) : null,
+      },
       bestOfferCents: bestOffer?.cents ?? null,
       offerCount: bestOffer?.n ?? 0,
       brand: product?.brand ?? l.brand,

@@ -8,7 +8,7 @@ import { useRequireAuth, useSession } from "../lib/session";
 import { formatAddress, type Address } from "../lib/saudi";
 import { useAsync } from "../lib/useAsync";
 import { IconCheck, IconStore, IconTruck, IconX } from "../ui/icons";
-import { AsyncButton, Empty, ErrorState, Field, Loading, Notice, PageHeader, QtyStepper, SandboxBanner } from "../ui/kit";
+import { AsyncButton, Empty, ErrorState, Field, Loading, Notice, PageHeader, PaymentMethods, QtyStepper, SandboxBanner } from "../ui/kit";
 import { PaymentError } from "./Offers";
 
 type Quote = {
@@ -130,6 +130,7 @@ export function CartPage() {
       )}
 
       <div className="sticky-cta stack">
+        {quote && <PaymentMethods totalCents={quote.totalCents} currency={quote.currency} />}
         {quote?.sandbox && <SandboxBanner />}
         {me ? (
           <AsyncButton

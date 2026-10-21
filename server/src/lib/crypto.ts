@@ -14,7 +14,8 @@ export function encrypt(plain: string): string {
 export function decrypt(blob: string): string {
   const [v, iv, tag, ct] = blob.split(".");
   if (v !== "v1") throw new Error("unknown ciphertext version");
-  const d = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64url"));
+  // Only full 16-byte tags: a truncated tag would make forging a ciphertext far easier.
+  const d = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64url"), { authTagLength: 16 });
   d.setAuthTag(Buffer.from(tag, "base64url"));
   return Buffer.concat([d.update(Buffer.from(ct, "base64url")), d.final()]).toString("utf8");
 }

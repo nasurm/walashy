@@ -104,3 +104,29 @@ describe("store catalog", () => {
     expect((await anon()("GET", `/api/catalog/search?q=${encodeURIComponent("لابتوب")}`)).json.notice).toBe("laptops_soon");
   });
 });
+
+describe("sell form helpers", () => {
+  it("gives a price hint: the new price, and what similar listings ask", async () => {
+    const [a, b] = await Promise.all([login(), login()]);
+    await createPublishedListing(a, { brand: "Apple", model: "iPhone 17", storage: "512 GB", price: 380000 });
+    await createPublishedListing(b, { brand: "Apple", model: "iPhone 17", storage: "512 GB", price: 400000 });
+    const r = await anon()("GET", "/api/catalog/price-hint?brand=Apple&model=iPhone%2017&storage=512");
+    expect(r.status).toBe(200);
+    expect(r.json.newPriceCents).toBe(529900);
+    expect(r.json.listings).toMatchObject({ minCents: 380000, maxCents: 400000 });
+    expect(r.json.listings.count).toBeGreaterThanOrEqual(2);
+    // A storage size nobody lists yet: the new price only.
+    expect((await anon()("GET", "/api/catalog/price-hint?brand=Apple&model=iPhone%2017&storage=256")).json).toEqual({ newPriceCents: 429900, listings: null });
+    expect((await anon()("GET", "/api/catalog/price-hint?brand=Apple&model=iPhone%2017")).status).toBe(400);
+  });
+
+  it("lists new prices per storage in the device library, and the device behind each of my listings", async () => {
+    const lib = (await anon()("GET", "/api/catalog/devices?category=phone")).json;
+    const iphone17 = lib.brands.find((x: { brand: string }) => x.brand === "Apple").models.find((m: { model: string }) => m.model === "iPhone 17");
+    expect(iphone17.newPriceCents).toEqual({ 256: 429900, 512: 529900 });
+    const seller = await login();
+    await createPublishedListing(seller, { brand: "Apple", model: "iPhone 17", storage: "256 GB" });
+    const mine = (await seller.req("GET", "/api/listings/mine")).json.listings;
+    expect(mine[0].device).toEqual({ brand: "Apple", model: "iPhone 17" });
+  });
+});

@@ -47,6 +47,8 @@ services:
       - "127.0.0.1:${PORT:-8080}:8080"
     volumes:
       - media:/data/media
+      # Models, colours, new prices and real product photos; edits show up without a rebuild.
+      - ./device-library:/app/device-library:ro
     depends_on:
       db: { condition: service_healthy }
     healthcheck:

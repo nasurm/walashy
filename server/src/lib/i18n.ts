@@ -71,9 +71,55 @@ export const NOTIFY = {
     title: { en: "Listing removed", ar: "تمت إزالة الإعلان" },
     body: { en: "{title} was removed by a moderator: {note}", ar: "أزال أحد المشرفين {title}: {note}" },
   },
+  issueOpened: {
+    title: { en: "Buyer reported a problem: {title}", ar: "أبلغ المشتري عن مشكلة: {title}" },
+    body: { en: "Request #{ref}. Reply in the request; the payout waits until it's settled.", ar: "الطلب رقم {ref}. رد في الطلب؛ يُؤجَّل التحويل حتى تُحل المشكلة." },
+  },
+  supportReply: {
+    title: { en: "New reply on request #{ref}", ar: "رد جديد على الطلب رقم {ref}" },
+    body: { en: "{who} replied. Open the request to read it.", ar: "رد {who}. افتح الطلب لقراءته." },
+  },
+  supportResolved: {
+    title: { en: "Request #{ref} is resolved", ar: "تم حل الطلب رقم {ref}" },
+    body: { en: "{note}", ar: "{note}" },
+  },
+  trackingAdded: {
+    title: { en: "Tracking for {title}", ar: "تتبّع شحنة {title}" },
+    body: { en: "{carrier}: {number}. Open the order to follow it.", ar: "{carrier}: {number}. افتح الطلب لتتبّعه." },
+  },
+  confirmReminder: {
+    title: { en: "Got your order? Confirm it", ar: "استلمت طلبك؟ أكّد الاستلام" },
+    body: {
+      en: "{title} completes automatically in {days} days. Report a problem before then if something is wrong.",
+      ar: "سيكتمل {title} تلقائياً بعد {days} أيام. أبلغ عن أي مشكلة قبل ذلك.",
+    },
+  },
+  orderAutoCompleted: {
+    title: { en: "Order completed", ar: "اكتمل الطلب" },
+    body: { en: "{title} completed automatically. Thanks for buying on Walashy.", ar: "اكتمل {title} تلقائياً. شكراً لشرائك عبر Walashy." },
+  },
+  orderCancelledLate: {
+    title: { en: "Order cancelled: not sent in time", ar: "أُلغي الطلب: لم يُرسل في الوقت المحدد" },
+    body: { en: "The buyer cancelled {title} because it wasn't sent in time, and was refunded.", ar: "ألغى المشتري {title} لأنه لم يُرسل في الوقت المحدد، وتم رد المبلغ له." },
+  },
   aiDone: {
     title: { en: "Your draft is ready to check", ar: "مسودتك جاهزة للمراجعة" },
     body: { en: "We read the details from your screenshot. Confirm them before publishing.", ar: "قرأنا التفاصيل من لقطة الشاشة. أكّدها قبل النشر." },
+  },
+  securityEmailChanged: {
+    title: { en: "Your sign-in e-mail was changed", ar: "تم تغيير بريد تسجيل الدخول" },
+    body: { en: "If this wasn't you, contact support right away.", ar: "إذا لم تقم بذلك فتواصل مع الدعم فوراً." },
+  },
+  securityPhoneChanged: {
+    title: { en: "Your mobile number was changed", ar: "تم تغيير رقم الجوال" },
+    body: { en: "If this wasn't you, contact support right away.", ar: "إذا لم تقم بذلك فتواصل مع الدعم فوراً." },
+  },
+  securityPayoutChanged: {
+    title: { en: "Your payout account was changed", ar: "تم تغيير حساب التحويل" },
+    body: {
+      en: "Payouts wait 72 hours after a change. If this wasn't you, contact support right away.",
+      ar: "تنتظر التحويلات ٧٢ ساعة بعد أي تغيير. إذا لم تقم بذلك فتواصل مع الدعم فوراً.",
+    },
   },
 } satisfies Record<string, Record<string, Template>>;
 
@@ -264,14 +310,47 @@ const AR: Record<string, string> = {
   "You can review items from completed orders only.": "يمكنك تقييم القطع من الطلبات المكتملة فقط.",
   "You've already reviewed this item.": "قيّمت هذه القطعة من قبل.",
   "Choose what the offer is for.": "اختر المنتج الذي تقدّم عليه العرض.",
+  "Describe the problem in a sentence or two.": "صِف المشكلة في جملة أو جملتين.",
+  "That warranty has already ended.": "انتهى هذا الضمان بالفعل.",
+  "You can download your data 5 times a day. Try again tomorrow.": "يمكنك تنزيل بياناتك ٥ مرات يومياً. حاول غداً.",
+  "Type DELETE to confirm.": "اكتب DELETE للتأكيد.",
+  "Staff accounts are closed by an admin.": "حسابات الموظفين يغلقها المشرف العام.",
+  "Finish your open orders and payouts before deleting your account.": "أكمل طلباتك وتحويلاتك المفتوحة قبل حذف حسابك.",
+  "Check the tracking number: letters and digits only.": "تحقّق من رقم التتبّع: حروف وأرقام فقط.",
+  "Tracking can be added only to delivery orders that haven't completed.": "يمكن إضافة التتبّع لطلبات التوصيل غير المكتملة فقط.",
+  "This IMEI isn't valid. Dial *#06# on the phone to see it: 15 digits.": "رقم IMEI غير صحيح. اطلب ‎*#06#‎ في الجوال لعرضه: ١٥ رقماً.",
+  "Another seller has listed a phone with this IMEI. If it's yours, contact support.": "يوجد جوال بنفس رقم IMEI معروض من بائع آخر. إذا كان جوالك فتواصل مع الدعم.",
+  "A commercial registration number is 10 digits.": "رقم السجل التجاري ١٠ أرقام.",
+  "A VAT number is 15 digits, starting and ending with 3.": "الرقم الضريبي ١٥ رقماً يبدأ وينتهي بالرقم ٣.",
+  "This order can't be cancelled now. If it hasn't arrived, report a problem instead.": "لا يمكن إلغاء هذا الطلب الآن. إذا لم يصل فأبلغ عن مشكلة.",
+  "Too many requests today. Reply in one you already opened.": "طلبات كثيرة اليوم. رد في طلب فتحته من قبل.",
+  "This order can't have a problem reported now. Contact support instead.": "لا يمكن الإبلاغ عن مشكلة في هذا الطلب الآن. تواصل مع الدعم.",
+  "This order has already been sent.": "تم إرسال هذا الطلب بالفعل.",
+  "There's already an open request for this order.": "يوجد طلب مفتوح لهذا الطلب بالفعل.",
+  "This request is closed. Open a new one if you still need help.": "هذا الطلب مغلق. افتح طلباً جديداً إذا كنت ما زلت تحتاج المساعدة.",
+  "Staff can't add photos to a request.": "لا يمكن للموظفين إضافة صور إلى الطلب.",
+  "A request can have up to 6 photos.": "يمكن إرفاق ٦ صور كحد أقصى بالطلب.",
+  "Only the person who opened the request can close it.": "يمكن لصاحب الطلب فقط إغلاقه.",
+  "This request is already resolved.": "تم حل هذا الطلب بالفعل.",
+  "For your security, confirm it's you with a code first.": "لحماية حسابك، أكّد هويتك برمز أولاً.",
+  "Add an e-mail address to your account first.": "أضف بريداً إلكترونياً إلى حسابك أولاً.",
+  "That code isn't right. Check it and try again.": "الرمز غير صحيح. تحقّق منه وحاول مرة أخرى.",
+  "You have too many offers waiting for a seller. Withdraw one or wait until one is accepted or expires.":
+    "لديك عروض كثيرة بانتظار البائعين. اسحب أحدها أو انتظر حتى يُقبل أحدها أو تنتهي مدته.",
+  "An offer you won wasn't paid in time, so you can't make new offers for a few days. You can still buy at the listed price.":
+    "لم تدفع قيمة عرض قُبل لك في الوقت المحدد، لذا لا يمكنك تقديم عروض جديدة لبضعة أيام. يمكنك الشراء بالسعر المعروض.",
+  "Payouts to a new bank account wait 72 hours after the change.": "التحويل إلى حساب بنكي جديد ينتظر ٧٢ ساعة بعد التغيير.",
 };
 
 const AR_PATTERNS: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^Unknown field: (.+)$/, (m) => `حقل غير معروف: ${m[1]}`],
+  [/^The (.+) comes in (.+)\. Choose one of these\.$/, (m) => `يتوفر ${m[1]} بالألوان: ${m[2]}. اختر أحدها.`],
+  [/^Choose one of the colours the (.+) comes in\.$/, (m) => `اختر أحد الألوان التي يتوفر بها ${m[1]}.`],
   [/^This listing is already (\w+)\.$/, (m) => `هذا الإعلان بالفعل ${m[1]}.`],
   [/^This listing is (\w+)\.$/, (m) => `حالة هذا الإعلان: ${m[1]}.`],
   [/^(\d+) unit\(s\) are already sold or reserved; quantity can't go below that\.$/, (m) => `${m[1]} قطعة مباعة أو محجوزة؛ لا يمكن أن تقل الكمية عن ذلك.`],
   [/^Images must be under (\d+) MB\.$/, (m) => `يجب أن يكون حجم الصورة أقل من ${m[1]} ميغابايت.`],
+  [/^An offer can be at most ([\d.,]+) (\w+) per unit for this phone\.$/, (m) => `الحد الأقصى للعرض على هذا الجوال ${m[1]} ${m[2]} للقطعة.`],
 ];
 
 export function translateError(message: string, locale: Locale): string {

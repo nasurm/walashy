@@ -7,6 +7,7 @@ import { cityName } from "../lib/saudi";
 import { useSession } from "../lib/session";
 import { useAsync } from "../lib/useAsync";
 import { IconAlert, IconCamera, IconCheck, IconScan, IconStore, IconTruck, IconX } from "../ui/icons";
+import { DeviceStep, findModel, norm, storageGb, storageLabel, useDeviceLibrary } from "./SellDevice";
 import { AsyncButton, ErrorState, Grade, Field, Loading, MoneyInput, Notice, PageHeader, QtyStepper, SpecList, Switch, useToast } from "../ui/kit";
 
 type SpecEntry = { value: string; source: "ai" | "seller"; confidence?: "high" | "medium" | "low"; confirmed: boolean; note?: string };
@@ -38,6 +39,8 @@ type Draft = {
   ai: { status: string; error: string | null; redactions: number; notes: string[] } | null;
   fees: { percent_bps: number; fixed_cents: number };
   readyProblems: Problem[];
+  imeiLast4?: string | null;
+  warranty?: { type: "manufacturer" | "seller"; until: string | null; months: number | null } | null;
 };
 
 const REQUIRED: Record<string, string[]> = { phone: ["brand", "model", "storage"], laptop: ["brand", "model", "processor", "ram", "storage"] };
@@ -56,12 +59,17 @@ export function SellFlow() {
   if (error || !data) return <ErrorState error={error} onRetry={reload} />;
   if (data.status !== "draft" && !params.get("step")) return <Navigate to={`/sell/${id}/offers`} replace />;
 
-  const steps = [...(data.mode === "ai" && data.status === "draft" ? (["about"] as const) : []), "specs", "condition", "photos", "price", "preview"] as const;
+  // Phones are picked from the device library first (brand → model → storage → colour); laptops are typed in.
+  const steps = [
+    ...(data.mode === "ai" && data.status === "draft" ? (["about"] as const) : []),
+    ...(data.category === "phone" && data.status === "draft" ? (["device"] as const) : []),
+    "specs", "condition", "photos", "price", "preview",
+  ] as const;
   const step = (params.get("step") as (typeof steps)[number]) ?? steps[0];
   const idx = Math.max(0, steps.indexOf(step as never));
   const go = (s: string) => setParams({ step: s });
   const nextStep = () => go(steps[Math.min(idx + 1, steps.length - 1)]);
-  const titles: Record<string, MessageKey> = { about: "wiz.about", specs: "wiz.specs", condition: "wiz.condition", photos: "wiz.photos", price: "wiz.price", preview: "wiz.preview" };
+  const titles: Record<string, MessageKey> = { about: "wiz.about", device: "wiz.device", specs: "wiz.specs", condition: "wiz.condition", photos: "wiz.photos", price: "wiz.price", preview: "wiz.preview" };
 
   return (
     <div style={{ maxWidth: 640, margin: "0 auto" }}>
@@ -69,8 +77,9 @@ export function SellFlow() {
       <div className="progress" aria-label={t("wiz.step", { a: idx + 1, b: steps.length })} style={{ marginBottom: "var(--s4)" }}>
         {steps.map((s, i) => <span key={s} className={i < idx ? "done" : i === idx ? "now" : ""} />)}
       </div>
-      {step === "about" && <AboutStep draft={data} onDone={(d) => { setData(d); go("specs"); }} onSkip={() => go("specs")} />}
-      {step === "specs" && <SpecsStep draft={data} onSaved={(d) => { setData(d); nextStep(); }} />}
+      {step === "about" && <AboutStep draft={data} onDone={(d) => { setData(d); nextStep(); }} onSkip={nextStep} />}
+      {step === "device" && <DeviceStep draft={data} onSaved={(d) => { setData(d); go("specs"); }} onManual={() => go("specs")} />}
+      {step === "specs" && <SpecsStep draft={data} onSaved={(d) => { setData(d); nextStep(); }} onChangeDevice={steps.includes("device" as never) ? () => go("device") : undefined} />}
       {step === "condition" && <ConditionStep draft={data} onSaved={(d) => { setData(d); nextStep(); }} />}
       {step === "photos" && <PhotosStep draft={data} reload={reload} onNext={nextStep} />}
       {step === "price" && <PriceStep draft={data} onSaved={(d) => { setData(d); nextStep(); }} />}
@@ -175,11 +184,28 @@ function AboutStep({ draft, onDone, onSkip }: { draft: Draft; onDone: (d: Draft)
 }
 
 // ---------------------------------------------------------------------------
-function SpecsStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => void }) {
-  const { t } = useI18n();
+
+function SpecsStep({ draft, onSaved, onChangeDevice }: { draft: Draft; onSaved: (d: Draft) => void; onChangeDevice?: () => void }) {
+  const { t, locale } = useI18n();
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(draft.specs).map(([k, s]) => [k, s.value])));
+  // The device library: suggestions for brand, model and storage, and the colours each model really comes in.
+  const devices = useDeviceLibrary(draft.category).data?.brands ?? [];
+  const { brandInfo, modelInfo } = findModel(devices, values.brand, values.model);
+  // Picked from the library in the previous step: shown as a summary with "Change" rather than as text boxes.
+  const picked = !!onChangeDevice && !!modelInfo && modelInfo.storage.includes(storageGb(values.storage) ?? -1);
+  const pickedKeys = picked ? ["brand", "model", "storage", "color"] : [];
+  const colors = modelInfo?.colors ?? [];
+  const pickedColor = colors.find((c) => norm(c.en) === norm(values.color) || norm(c.ar) === norm(values.color));
+  const preview = pickedColor?.image ?? modelInfo?.image ?? null;
+  const suggestions: Record<string, string[]> = {
+    brand: devices.map((b) => b.brand),
+    model: brandInfo?.models.map((m) => m.model) ?? [],
+    storage: modelInfo?.storage.map(storageLabel) ?? [],
+  };
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
+  const [imei, setImei] = useState("");
+  const [editImei, setEditImei] = useState(!draft.imeiLast4);
   const locked = draft.status !== "draft";
   const required = REQUIRED[draft.category];
   const optional = OPTIONAL[draft.category];
@@ -200,13 +226,35 @@ function SpecsStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => vo
       } else if (v || s) specs[k] = v;
     }
     try {
-      onSaved(await api<Draft>(`/api/listings/${draft.id}`, { method: "PATCH", body: { specs } }));
+      onSaved(await api<Draft>(`/api/listings/${draft.id}`, { method: "PATCH", body: { specs, ...(imei.trim() ? { imei } : {}) } }));
     } catch (e) {
       setError((e as ApiError).message);
     }
   };
 
+  const colorRow = () => (
+    <div key="color" className="spec-row color-row">
+      <span className="k" id="spec-color-label">
+        {t("spec.color")}
+        {values.color && !pickedColor && <div className="tiny" style={{ color: "var(--ink-2)" }}>{t("specs.colorPick")}</div>}
+      </span>
+      <div className="swatches" role="radiogroup" aria-labelledby="spec-color-label">
+        {colors.map((c) => {
+          const on = c === pickedColor;
+          return (
+            <button key={c.en} type="button" role="radio" aria-checked={on} className={`swatch-btn${on ? " on" : ""}`} onClick={() => setValues((v) => ({ ...v, color: on ? "" : c.en }))}>
+              <span className="swatch" style={{ background: c.hex }} aria-hidden="true" />
+              <span>{locale === "ar" ? c.ar : c.en}</span>
+            </button>
+          );
+        })}
+      </div>
+      {preview && <img className="device-preview" src={preview} alt={`${values.model} ${pickedColor ? (locale === "ar" ? pickedColor.ar : pickedColor.en) : ""}`.trim()} />}
+    </div>
+  );
+
   const row = (k: string) => {
+    if (k === "color" && colors.length) return colorRow();
     const s = draft.specs[k];
     const uncertain = needsConfirm(k);
     return (
@@ -222,6 +270,7 @@ function SpecsStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => vo
           dir="auto"
           value={values[k] ?? ""}
           disabled={locked && ["brand", "model", "storage"].includes(k)}
+          list={suggestions[k]?.length ? `spec-${k}-options` : undefined}
           placeholder={k === "model" ? t(draft.category === "phone" ? "specs.example.model.phone" : "specs.example.model.laptop") : k === "storage" ? t("specs.example.storage") : ""}
           onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))}
         />
@@ -246,14 +295,50 @@ function SpecsStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => vo
         </div>
       )}
       {locked && <Notice>{t("specs.locked")}</Notice>}
-      <section className="spec-list" aria-label={t("specs.required")}>
-        <div className="head">{t("specs.title")}</div>
-        {required.map(row)}
-      </section>
+      {picked ? (
+        <section className="spec-list" aria-label={t("specs.required")}>
+          <div className="spec-row">
+            <span className="k">
+              <strong dir="ltr">{modelInfo!.model}</strong>
+              <div className="small muted">
+                <span dir="ltr">{values.storage}</span>
+                {pickedColor && <> · <span className="swatch" style={{ background: pickedColor.hex }} aria-hidden="true" />{locale === "ar" ? pickedColor.ar : pickedColor.en}</>}
+              </div>
+            </span>
+            <button type="button" className="btn sm" onClick={onChangeDevice}>{t("device.change")}</button>
+          </div>
+        </section>
+      ) : (
+        <section className="spec-list" aria-label={t("specs.required")}>
+          <div className="head">{t("specs.title")}</div>
+          {required.map(row)}
+        </section>
+      )}
       <section className="spec-list">
         <div className="head">{t("specs.more")} · {t("common.optional")}</div>
-        {optional.map(row)}
+        {optional.filter((k) => !pickedKeys.includes(k)).map(row)}
       </section>
+      {draft.category === "phone" && (
+        <section className="spec-list">
+          <div className="spec-row" style={{ flexWrap: "wrap" }}>
+            <label className="k" htmlFor="spec-imei">{t("imei.label")} · {t("common.optional")}</label>
+            {editImei ? (
+              <input id="spec-imei" className="input" inputMode="numeric" dir="ltr" autoComplete="off" value={imei} maxLength={20} onChange={(e) => setImei(e.target.value)} placeholder="35xxxxxxxxxxxxx" aria-describedby="imei-hint" />
+            ) : (
+              <span className="v">
+                {t("imei.saved", { d: draft.imeiLast4 ?? "" })}{" "}
+                <button type="button" className="btn ghost sm" onClick={() => setEditImei(true)}>{t("imei.change")}</button>
+              </span>
+            )}
+            <div id="imei-hint" className="tiny muted" style={{ flexBasis: "100%" }}>{t("imei.hint")}</div>
+          </div>
+        </section>
+      )}
+      {Object.entries(suggestions).map(([k, opts]) => (
+        <datalist key={k} id={`spec-${k}-options`}>
+          {opts.map((o) => <option key={o} value={o} />)}
+        </datalist>
+      ))}
       {error && <Notice kind="bad">{error}</Notice>}
       <div className="sticky-cta">
         <AsyncButton className="btn primary block" onClick={save} disabled={required.some((k) => !(values[k] ?? "").trim())}>
@@ -271,7 +356,11 @@ function ConditionStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) =
   const [defects, setDefects] = useState(draft.defects);
   const [accessories, setAccessories] = useState<string[]>(draft.accessories);
   const [description, setDescription] = useState(draft.description);
+  const [warranty, setWarranty] = useState<"none" | "manufacturer" | "seller">(draft.warranty?.type ?? "none");
+  const [until, setUntil] = useState(draft.warranty?.until ?? "");
+  const [months, setMonths] = useState(String(draft.warranty?.months ?? 3));
   const [error, setError] = useState<string | null>(null);
+  const warrantyBody = warranty === "manufacturer" ? { type: warranty, until } : warranty === "seller" ? { type: warranty, months: Number(months) } : { type: "none" };
   const accLabel = (a: string) => t(`acc.${a}` as MessageKey);
   return (
     <div className="stack-lg">
@@ -304,6 +393,29 @@ function ConditionStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) =
           })}
         </div>
       </div>
+      <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+        <legend className="label" style={{ marginBottom: 6 }}>{t("warranty.title")}</legend>
+        {(["none", "manufacturer", "seller"] as const).map((w) => (
+          <label key={w} className="row" style={{ cursor: "pointer", minHeight: 40 }}>
+            <input type="radio" name="warranty" checked={warranty === w} onChange={() => setWarranty(w)} style={{ width: 20, height: 20 }} />
+            <span>{t(`warranty.${w}`)}</span>
+          </label>
+        ))}
+        {warranty === "manufacturer" && (
+          <Field label={t("warranty.until")} hint={t("warranty.manufacturerHint")}>
+            {(id, d) => <input id={id} type="date" className="input" value={until} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setUntil(e.target.value)} aria-describedby={d} />}
+          </Field>
+        )}
+        {warranty === "seller" && (
+          <Field label={t("warranty.months")}>
+            {(id) => (
+              <select id={id} className="input" value={months} onChange={(e) => setMonths(e.target.value)}>
+                {[1, 3, 6, 12, 24].map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            )}
+          </Field>
+        )}
+      </fieldset>
       <Field label={t("cond.description")} optional>
         {(id) => <textarea id={id} className="input" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} dir="auto" />}
       </Field>
@@ -311,11 +423,11 @@ function ConditionStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) =
       <div className="sticky-cta">
         <AsyncButton
           className="btn primary block"
-          disabled={!condition}
+          disabled={!condition || (warranty === "manufacturer" && !until)}
           onClick={async () => {
             setError(null);
             try {
-              onSaved(await api<Draft>(`/api/listings/${draft.id}`, { method: "PATCH", body: { condition, defects, accessories, description } }));
+              onSaved(await api<Draft>(`/api/listings/${draft.id}`, { method: "PATCH", body: { condition, defects, accessories, description, warranty: warrantyBody } }));
             } catch (e) {
               setError((e as ApiError).message);
             }
@@ -429,6 +541,8 @@ function PhotosStep({ draft, reload, onNext }: { draft: Draft; reload: () => Pro
 }
 
 // ---------------------------------------------------------------------------
+type PriceHint = { newPriceCents: number | null; listings: { count: number; minCents: number; medianCents: number; maxCents: number } | null };
+
 function PriceStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => void }) {
   const { t, money, locale } = useI18n();
   const { me } = useSession();
@@ -441,10 +555,40 @@ function PriceStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => vo
   const [days, setDays] = useState(draft.deliveryDays);
   const [error, setError] = useState<string | null>(null);
   const feeCents = price ? Math.round((price * draft.fees.percent_bps) / 10_000) + draft.fees.fixed_cents : 0;
+  // What this phone sells for: new in KSA, and what others ask for the same model and storage.
+  const gb = storageGb(draft.specs.storage?.value);
+  const hint = useAsync(
+    () =>
+      draft.specs.brand?.value && draft.specs.model?.value && gb
+        ? api<PriceHint>(`/api/catalog/price-hint?${new URLSearchParams({ category: draft.category, brand: draft.specs.brand.value, model: draft.specs.model.value, storage: String(gb) })}`)
+        : Promise.resolve(null),
+    [draft.id],
+  ).data;
+  const [suggested, setSuggested] = useState(false);
+  useEffect(() => {
+    if (draft.priceCents == null && hint?.listings) {
+      setPrice((p) => p ?? hint.listings!.medianCents);
+      setSuggested(true);
+    }
+  }, [hint, draft.priceCents]);
   return (
     <div className="stack-lg">
+      {hint && (hint.newPriceCents || hint.listings) && (
+        <div className="card price-hint" aria-live="polite">
+          {hint.newPriceCents && <div className="row between"><span className="muted">{t("price.hintNew")}</span><strong>{money(hint.newPriceCents, draft.currency)}</strong></div>}
+          {hint.listings ? (
+            <div className="row between">
+              <span className="muted">{t("price.hintMarket", { n: hint.listings.count })}</span>
+              <strong style={{ whiteSpace: "nowrap" }}><bdi>{hint.listings.count > 1 ? `${money(hint.listings.minCents, draft.currency)} – ${money(hint.listings.maxCents, draft.currency)}` : money(hint.listings.medianCents, draft.currency)}</bdi></strong>
+            </div>
+          ) : (
+            <div className="small muted">{t("price.hintNone")}</div>
+          )}
+          {suggested && <div className="small" style={{ marginTop: "var(--s2)" }}>{t("price.hintSuggested")}</div>}
+        </div>
+      )}
       <Field label={t("price.asking")} hint={price ? t("price.youGet", { net: money(price - feeCents, draft.currency), fee: money(feeCents, draft.currency) }) : undefined}>
-        {(id, d) => <MoneyInput id={id} value={price} onChange={setPrice} currency={draft.currency} describedBy={d} />}
+        {(id, d) => <MoneyInput id={id} value={price} onChange={(v) => { setPrice(v); setSuggested(false); }} currency={draft.currency} describedBy={d} />}
       </Field>
       <div className="row between">
         <span className="label">{t("price.quantity")}</span>

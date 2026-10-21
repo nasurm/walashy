@@ -11,6 +11,7 @@ import { badRequest, conflict, notFound } from "../lib/errors.js";
 import { NOTIFY, notify } from "../lib/i18n.js";
 import { normalizePhone } from "../lib/phone.js";
 import { actorOf, idParam, noStore, parse, requireStaff, type StaffRole } from "../http.js";
+import { PAYOUT_CHANGE_HOLD_HOURS } from "./profile.js";
 import { coverUrl } from "./admin-insights.js";
 import { applyPaymentEvent, requestRefund } from "./commerce.js";
 
@@ -55,6 +56,7 @@ export async function adminRoutes(app: FastifyInstance) {
           (SELECT coalesce(sum(subtotal_cents + delivery_fee_cents), 0)::bigint FROM orders WHERE paid_at > now() - interval '7 days')::bigint AS gmv_7d_cents,
           (SELECT coalesce(sum(platform_fee_cents), 0)::bigint FROM orders WHERE paid_at > now() - interval '7 days' AND status NOT IN ('refunded', 'cancelled'))::bigint AS fees_7d_cents,
           (SELECT count(*) FROM disputes WHERE status = 'open')::int AS open_disputes,
+          (SELECT count(*) FROM support_tickets WHERE status = 'open')::int AS open_support,
           (SELECT count(*) FROM payouts WHERE status IN ('pending', 'on_hold'))::int AS pending_payouts,
           ((SELECT count(*) FROM catalog_brands WHERE needs_review) + (SELECT count(*) FROM catalog_series WHERE needs_review)
             + (SELECT count(*) FROM catalog_models WHERE needs_review))::int AS catalog_review`,
@@ -95,7 +97,10 @@ export async function adminRoutes(app: FastifyInstance) {
            (SELECT count(*) FROM orders o WHERE o.seller_id = u.id AND o.status NOT IN ('cancelled', 'pending_payment'))::int AS sales,
            (SELECT count(*) FROM orders o WHERE o.buyer_id = u.id AND o.status NOT IN ('cancelled', 'pending_payment'))::int AS purchases,
            (SELECT round(avg(rating)::numeric, 1)::float FROM reviews rv WHERE rv.seller_id = u.id AND rv.hidden_at IS NULL) AS rating,
-           (SELECT count(*) FROM reports r WHERE r.target_type = 'user' AND r.target_id = u.id)::int AS reports
+           (SELECT count(*) FROM reports r WHERE r.target_type = 'user' AND r.target_id = u.id)::int AS reports,
+           (SELECT b.business_name FROM seller_businesses b WHERE b.user_id = u.id) AS business_name,
+           (SELECT b.cr_number FROM seller_businesses b WHERE b.user_id = u.id) AS cr_number,
+           (SELECT b.vat_number FROM seller_businesses b WHERE b.user_id = u.id) AS vat_number
          FROM users u
          WHERE ($1::text IS NULL OR display_name ILIKE '%' || $1 || '%' OR phone_last4 = $1 OR phone_hash = $2)
            AND ($3::text IS NULL OR seller_status = $3)
@@ -335,12 +340,17 @@ export async function adminRoutes(app: FastifyInstance) {
     requireStaff(req, FINANCE);
     const { id } = parse(idParam, req.params);
     return tx(actorOf(req), async (db) => {
-      const po = await one(db, "SELECT po.*, u.payout_enc FROM payouts po JOIN users u ON u.id = po.seller_id WHERE po.id = $1", [id]);
+      const po = await one(db, "SELECT po.*, u.payout_enc, u.payout_changed_at FROM payouts po JOIN users u ON u.id = po.seller_id WHERE po.id = $1", [id]);
       if (!po) throw notFound();
       if (!po.payout_enc) throw conflict("This seller hasn't added bank details yet. Ask them to add an IBAN in their account.");
       await audit(db, staffAudit(req, "admin.payout.bank_viewed", "payout", id));
       const bank = JSON.parse(decrypt(po.payout_enc)) as { holderName: string; iban: string; bankCode: string };
-      return { holderName: bank.holderName, iban: bank.iban, bankCode: bank.bankCode, amountCents: po.amount_cents, currency: po.currency };
+      // A recently changed IBAN is shown with its hold, so staff can check with the seller before sending money.
+      const holdUntil = po.payout_changed_at ? new Date(new Date(po.payout_changed_at).getTime() + PAYOUT_CHANGE_HOLD_HOURS * 3_600_000) : null;
+      return {
+        holderName: bank.holderName, iban: bank.iban, bankCode: bank.bankCode, amountCents: po.amount_cents, currency: po.currency,
+        ibanChangedAt: po.payout_changed_at, holdUntil: holdUntil && holdUntil > new Date() ? holdUntil.toISOString() : null,
+      };
     });
   });
 
@@ -353,10 +363,15 @@ export async function adminRoutes(app: FastifyInstance) {
       const po = await one(
         db,
         `UPDATE payouts po SET status = 'paid', provider_ref = $2, updated_at = now()
-         FROM orders o WHERE po.id = $1 AND o.id = po.order_id AND po.status = 'pending' AND o.status = 'completed' RETURNING po.*`,
-        [id, reference],
+         FROM orders o, users u WHERE po.id = $1 AND o.id = po.order_id AND u.id = po.seller_id AND po.status = 'pending' AND o.status = 'completed'
+           AND (u.payout_changed_at IS NULL OR u.payout_changed_at < now() - make_interval(hours => $3)) RETURNING po.*`,
+        [id, reference, PAYOUT_CHANGE_HOLD_HOURS],
       );
-      if (!po) throw conflict("Only pending payouts for completed orders can be marked paid.");
+      if (!po) {
+        const held = await one(db, "SELECT 1 FROM payouts po JOIN users u ON u.id = po.seller_id WHERE po.id = $1 AND u.payout_changed_at >= now() - make_interval(hours => $2)", [id, PAYOUT_CHANGE_HOLD_HOURS]);
+        if (held) throw conflict("Payouts to a new bank account wait 72 hours after the change.");
+        throw conflict("Only pending payouts for completed orders can be marked paid.");
+      }
       await audit(db, staffAudit(req, "admin.payout.marked_paid", "payout", id, { reference, amountCents: po.amount_cents }));
     });
     return { ok: true };

@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test && node scripts/check-translations.mjs",
     "test": "vitest run",
-    "screenshots": "tsx --env-file-if-exists=../.env scripts/screenshots.ts"
+    "screenshots": "tsx --env-file-if-exists=../.env scripts/screenshots.ts",
+    "paylink:check": "tsx --env-file-if-exists=../.env scripts/paylink-check.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",

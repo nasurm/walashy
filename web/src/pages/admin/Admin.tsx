@@ -10,6 +10,7 @@ import { Listings, Moderation, Offers, Orders, Products, Users } from "./Operati
 import { Finance } from "./Finance";
 import { Catalog } from "./Catalog";
 import { Banners } from "./Banners";
+import { SupportQueue } from "./Support";
 import { Audit, Settings, SystemHealth } from "./System";
 import { AdminCountsProvider, AdminPhoneBar, AdminSidebar } from "./nav";
 import { Pill, shortId, useA } from "./ui";
@@ -44,6 +45,7 @@ function Console({ role, name }: { role: string; name: string }) {
         <Routes>
           <Route index element={<Dashboard />} />
           <Route path="reports" element={<ReportsPage />} />
+          <Route path="support" element={<SupportQueue />} />
           <Route path="moderation" element={<Moderation />} />
           <Route path="listings" element={<Listings />} />
           <Route path="catalog" element={<Catalog />} />

@@ -102,6 +102,14 @@ export async function login(phone = randPhone(), opts: { locale?: "en" | "ar" } 
   return { cookie, ip, id: me.json.user.id, phone, req, upload };
 }
 
+/** Confirms it's you with a code (dev OTP or logged e-mail), unlocking sign-in and payout changes in this session. */
+export async function reauth(req: Client["req"]) {
+  const sent = await req("POST", "/api/me/reauth/send", {});
+  if (sent.status !== 200) throw new Error(`reauth send failed: ${JSON.stringify(sent.json)}`);
+  const v = await req("POST", "/api/me/reauth/verify", { challengeId: sent.json.challengeId, code: sent.json.devCode });
+  if (v.status !== 200) throw new Error(`reauth verify failed: ${JSON.stringify(v.json)}`);
+}
+
 /** A staff member with MFA completed in this session. */
 export async function staff(role: "admin" | "moderator" | "finance" | "support" = "admin"): Promise<Client> {
   const c = await login();
