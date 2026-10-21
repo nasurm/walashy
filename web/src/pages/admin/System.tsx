@@ -6,24 +6,20 @@ import { AsyncButton, ErrorState, MoneyInput, Notice, useToast } from "../../ui/
 import { DataTable, Drawer, Facts, Kpi, Pill, RangePicker, StatusFilter, useA, useRange } from "./ui";
 
 // ---------------------------------------------------------------------------
-// Settings: fees (with a worked example), AI assistant, payments
+// Settings: the AI assistant. Walashy is free, so there are no fees or payment settings.
 // ---------------------------------------------------------------------------
 export function Settings() {
   const { ta, money } = useA();
   const toast = useToast();
   const { me } = useSession();
   const { data, error, loading, reload } = useAsync(() => api<any>("/api/admin/settings"), []);
-  const [fees, setFees] = useState<{ percent_bps: number; fixed_cents: number } | null>(null);
   const [ai, setAi] = useState<{ enabled: boolean; daily_budget_cents: number; user_daily_limit: number } | null>(null);
   if (loading && !data) return <div className="admin-page is-loading" />;
   if (error) return <ErrorState error={error} onRetry={reload} />;
-  const f = fees ?? data.settings.fees;
   const a = ai ?? data.settings.ai;
   const admin = me?.staffRole === "admin";
-  const sample = 200_000; // \u20c1 2,000 phone
-  const fee = Math.round((sample * f.percent_bps) / 10_000) + f.fixed_cents;
-  const save = async (key: "fees" | "ai", body: unknown) => {
-    try { await api(`/api/admin/settings/${key}`, { method: "PUT", body }); toast(ta("saved")); setFees(null); setAi(null); reload(); }
+  const save = async (key: "ai", body: unknown) => {
+    try { await api(`/api/admin/settings/${key}`, { method: "PUT", body }); toast(ta("saved")); setAi(null); reload(); }
     catch (e) { toast(ta("failed", { m: (e as ApiError).message })); }
   };
   return (
@@ -33,14 +29,7 @@ export function Settings() {
       <div className="panel-grid">
         <section className="panel stack">
           <div className="panel-head"><h2>{ta("fees")}</h2></div>
-          <label className="field"><span className="label">{ta("percent")}</span>
-            <input className="input num" dir="ltr" inputMode="decimal" value={f.percent_bps / 100} disabled={!admin} onChange={(e) => setFees({ ...f, percent_bps: Math.round(Number(e.target.value) * 100) || 0 })} />
-          </label>
-          <label className="field"><span className="label">{ta("fixed")}</span>
-            <MoneyInput value={f.fixed_cents} onChange={(v) => setFees({ ...f, fixed_cents: v ?? 0 })} currency={data.payments.currency} />
-          </label>
-          <p className="notice">{ta("feeExample", { p: money(sample), f: money(fee), n: money(sample - fee) })}</p>
-          {admin && <button className="btn primary" disabled={!fees} onClick={() => save("fees", f)}>{ta("save")}</button>}
+          <p className="notice good">{ta("noFees")}</p>
         </section>
         <section className="panel stack">
           <div className="panel-head"><h2>{ta("ai")}</h2><span className="pill ltr">{data.ai.provider}{data.ai.model ? ` · ${data.ai.model}` : ""}</span></div>
@@ -55,10 +44,6 @@ export function Settings() {
             <input className="input num" dir="ltr" inputMode="numeric" value={a.user_daily_limit} disabled={!admin} onChange={(e) => setAi({ ...a, user_daily_limit: Number(e.target.value) || 0 })} />
           </label>
           {admin && <button className="btn primary" disabled={!ai} onClick={() => save("ai", a)}>{ta("save")}</button>}
-        </section>
-        <section className="panel stack">
-          <div className="panel-head"><h2>{ta("payments")}</h2>{data.payments.sandbox && <Pill value="pending" />}</div>
-          <Facts items={[[ta("provider"), data.payments.provider], ["Currency", data.payments.currency]]} />
         </section>
       </div>
     </div>
@@ -142,8 +127,7 @@ export function SystemHealth() {
         <Kpi label={ta("database")} value={h ? <span className="row" style={{ gap: 8 }}><Pill value={h.db === "ok" ? "active" : "failed"} /> <span className="ltr">{h.dbMs} ms</span></span> : "—"} />
         <Kpi label={ta("ready")} value={num(h?.queue?.ready)} hint={`${ta("oldest")}: ${h?.queue?.oldest_ready_sec ?? 0}s`} />
         <Kpi label={ta("failedJobs")} value={num(h?.queue?.failed)} />
-        <Kpi label={ta("unprocessed")} value={num(h?.queue?.unprocessed_events)} />
-        <Kpi label={ta("undelivered")} value={num(h?.queue?.undelivered_webhooks)} />
+        <Kpi label={ta("lastJobDone")} value={h?.queue?.last_job_done ? when(h.queue.last_job_done) : "—"} />
         <Kpi label={ta("poolWaiting")} value={num(h?.pool?.waiting)} hint={`${num(h?.pool?.idle)} / ${num(h?.pool?.total)}`} />
       </section>
       <section className="panel">

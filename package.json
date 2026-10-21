@@ -30,8 +30,7 @@
     "restore": "node scripts/restore.mjs",
     "restore:verify": "node scripts/restore-verify.mjs",
     "screenshots": "npm run screenshots -w server",
-    "device-folders": "node scripts/device-folders.mjs",
-    "paylink:check": "npm run paylink:check -w server --"
+    "device-folders": "node scripts/device-folders.mjs"
   },
   "devDependencies": {
     "concurrently": "^10.0.6"

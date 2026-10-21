@@ -1,21 +1,20 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError } from "../lib/api";
 import { suggestEmails } from "../lib/emailDomains";
 import { INFO_LINKS } from "./info/Info";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
-import { SA_BANKS, SA_CITIES, checkIban, citiesFor, cityName, formatAddress, formatIban, onlyDigits, westernDigits, type Address } from "../lib/saudi";
+import { SA_CITIES, citiesFor, cityName, onlyDigits, westernDigits } from "../lib/saudi";
 import { useSession } from "../lib/session";
 import { useAsync } from "../lib/useAsync";
-import { IconBank, IconBell, IconChat, IconCheck, IconGlobe, IconHeart, IconHome, IconMail, IconNext, IconPhone, IconPin, IconPlus, IconShield, IconTag, IconUser, IconVerified } from "../ui/icons";
-import { AsyncButton, Empty, ErrorState, Field, Loading, Notice, PageHeader, useToast } from "../ui/kit";
+import { IconBell, IconCall, IconChat, IconCheck, IconGlobe, IconHeart, IconMail, IconNext, IconPhone, IconPin, IconPlus, IconSearch, IconShield, IconUser, IconVerified, IconWhatsApp } from "../ui/icons";
+import { AsyncButton, Empty, ErrorState, Field, Loading, Notice, PageHeader, Switch, useToast } from "../ui/kit";
 
-type Tab = "profile" | "address" | "payout" | "settings";
+type Tab = "profile" | "contact" | "settings";
 const TABS: { key: Tab; label: MessageKey }[] = [
   { key: "profile", label: "profile.tab.profile" },
-  { key: "address", label: "profile.tab.address" },
-  { key: "payout", label: "profile.tab.payout" },
+  { key: "contact", label: "profile.tab.contact" },
   { key: "settings", label: "profile.tab.settings" },
 ];
 
@@ -24,7 +23,7 @@ export function Account() {
   const { me, loading } = useSession();
   const [params, setParams] = useSearchParams();
   const profile = useAsync(() => (me ? api<Profile>("/api/me/profile") : Promise.resolve(null)), [me?.id]);
-  const [editing, setEditing] = useState<"public" | "address" | "payout" | null>(null);
+  const [editing, setEditing] = useState<"public" | null>(null);
   if (loading) return <Loading />;
   if (!me) return <Navigate to="/signin?next=/account" replace />;
 
@@ -36,15 +35,13 @@ export function Account() {
   };
 
   const p = profile.data;
-  const isSeller = me.sellerStatus !== "unverified" || !!p?.payout;
   // What a genuine, ready-to-trade profile needs. Each missing item is one tap away.
   const steps: { key: string; tab: Tab; done: boolean; label: MessageKey; open: () => void }[] = [
     { key: "name", tab: "profile", done: !isDefaultName(me.displayName), label: "profile.step.name", open: () => open("profile", "public") },
     { key: "city", tab: "profile", done: !!me.city, label: "profile.step.city", open: () => open("profile", "public") },
     { key: "email", tab: "profile", done: !!me.email, label: "profile.step.email", open: () => open("profile") },
     { key: "phone", tab: "profile", done: !!me.phone, label: "profile.step.phone", open: () => open("profile") },
-    { key: "address", tab: "address", done: !!p?.address, label: "profile.step.address", open: () => open("address", "address") },
-    ...(isSeller ? [{ key: "payout", tab: "payout" as Tab, done: !!p?.payout, label: "profile.step.payout" as MessageKey, open: () => open("payout", "payout") }] : []),
+    { key: "contact", tab: "contact", done: !!p && (p.contact.whatsapp || p.contact.calls), label: "profile.step.contact", open: () => open("contact") },
   ];
   const done = steps.filter((s) => s.done).length;
   const since = me.memberSince ? new Intl.DateTimeFormat(locale === "ar" ? "ar-SA-u-nu-latn-ca-gregory" : "en", { month: "long", year: "numeric" }).format(new Date(me.memberSince)) : null;
@@ -98,22 +95,8 @@ export function Account() {
 
       <div role="tabpanel">
         {tab === "profile" && <ProfileTab editing={editing === "public"} setEditing={(v) => setEditing(v ? "public" : null)} />}
-        {tab === "address" && (
-          profile.error ? <ErrorState error={profile.error} onRetry={profile.reload} /> : !p ? <Loading rows={2} /> : (
-            <AddressTab
-              address={p.address}
-              editing={editing === "address"}
-              setEditing={(v) => setEditing(v ? "address" : null)}
-              defaultRecipient={isDefaultName(me.displayName) ? "" : me.displayName}
-              defaultCity={me.city}
-              reload={profile.reload}
-            />
-          )
-        )}
-        {tab === "payout" && (
-          profile.error ? <ErrorState error={profile.error} onRetry={profile.reload} /> : !p ? <Loading rows={2} /> : (
-            <PayoutTab payout={p.payout} editing={editing === "payout"} setEditing={(v) => setEditing(v ? "payout" : null)} reload={profile.reload} />
-          )
+        {tab === "contact" && (
+          profile.error ? <ErrorState error={profile.error} onRetry={profile.reload} /> : !p ? <Loading rows={2} /> : <ContactTab contact={p.contact} reload={profile.reload} />
         )}
         {tab === "settings" && <SettingsTab />}
       </div>
@@ -157,63 +140,75 @@ function ProfileTab({ editing, setEditing }: { editing: boolean; setEditing: (v:
   );
 }
 
-function AddressTab({ address, editing, setEditing, defaultRecipient, defaultCity, reload }: { address: Address | null; editing: boolean; setEditing: (v: boolean) => void; defaultRecipient: string; defaultCity: string | null; reload: () => unknown }) {
-  const { t, locale } = useI18n();
-  if (editing || !address) {
-    return <AddressForm initial={address} defaultRecipient={defaultRecipient} defaultCity={defaultCity} onCancel={address ? () => setEditing(false) : undefined} onDone={() => { setEditing(false); reload(); }} />;
-  }
-  return (
-    <div className="card">
-      <div className="row" style={{ alignItems: "flex-start" }}>
-        <IconHome />
-        <div className="grow small" dir="auto" style={{ whiteSpace: "pre-line" }}>{formatAddress(address, locale)}</div>
-      </div>
-      <div className="small muted" style={{ marginTop: "var(--s3)" }}>{t("profile.addressUsed")}</div>
-      <div className="row" style={{ marginTop: "var(--s4)" }}>
-        <button className="btn sm" onClick={() => setEditing(true)}>{t("profile.edit")}</button>
-        <AsyncButton className="btn sm ghost" onClick={async () => { await api("/api/me/address", { method: "DELETE" }); await reload(); }}>{t("profile.remove")}</AsyncButton>
-      </div>
-    </div>
-  );
-}
-
-function PayoutTab({ payout, editing, setEditing, reload }: { payout: Profile["payout"]; editing: boolean; setEditing: (v: boolean) => void; reload: () => unknown }) {
-  const { t, locale } = useI18n();
+/** How buyers can reach this person directly. Chat is always on; WhatsApp and calls are their choice. */
+function ContactTab({ contact, reload }: { contact: Profile["contact"]; reload: () => unknown }) {
+  const { t } = useI18n();
+  const toast = useToast();
   const { me, refresh } = useSession();
+  const [number, setNumber] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  // A new number for buyers needs a fresh code first, like sign-in details.
+  const reauth = useReauth();
   if (!me) return null;
+  const save = (next: { whatsapp: boolean; calls: boolean }, phone?: string) =>
+    reauth.guard(async () => {
+      await api("/api/me/contact-prefs", { method: "PUT", body: { ...next, ...(phone ? { phone } : {}) } });
+      toast(t("contactPrefs.saved"));
+      setNumber("");
+      await reload();
+    }, setErr);
   return (
     <>
-      {editing ? (
-        <PayoutForm onDone={() => { setEditing(false); reload(); }} />
-      ) : payout ? (
-        <div className="card">
-          <div className="row">
-            <IconBank />
-            <div className="grow">
-              <div style={{ fontWeight: 600 }}>{SA_BANKS[payout.bankCode]?.[locale] ?? t("profile.bankUnknown")}</div>
-              <div className="small muted"><span dir="auto">{payout.holderName}</span> · <span className="ltr num">SA•• •••• {payout.ibanLast4}</span></div>
+      <div className="card stack">
+        <strong>{t("contactPrefs.title")}</strong>
+        <span className="small muted">{t("contactPrefs.why")}</span>
+        <div className="toggle-row">
+          <div className="row"><IconChat /> <div><div>{t("contactPrefs.chat")}</div><div className="small muted">{t("contactPrefs.chatHint")}</div></div></div>
+          <span className="tag good">{t("contactPrefs.always")}</span>
+        </div>
+        <hr className="divider" style={{ margin: 0 }} />
+        <div className="toggle-row">
+          <div className="row"><IconWhatsApp /> <div><div>{t("contact.whatsapp")}</div><div className="small muted">{t("contactPrefs.whatsappHint")}</div></div></div>
+          <Switch checked={contact.whatsapp} onChange={(v) => save({ whatsapp: v, calls: contact.calls }, number || undefined)} label={t("contact.whatsapp")} />
+        </div>
+        <hr className="divider" style={{ margin: 0 }} />
+        <div className="toggle-row">
+          <div className="row"><IconCall /> <div><div>{t("contact.call")}</div><div className="small muted">{t("contactPrefs.callsHint")}</div></div></div>
+          <Switch checked={contact.calls} onChange={(v) => save({ whatsapp: contact.whatsapp, calls: v }, number || undefined)} label={t("contact.call")} />
+        </div>
+      </div>
+      <div className="card stack" style={{ marginTop: "var(--s3)" }}>
+        <strong>{t("contactPrefs.number")}</strong>
+        {contact.number ? (
+          <span className="row"><span className="num ltr">{contact.number}</span> <span className={`pill ${contact.numberVerified ? "good" : ""}`}>{t(contact.numberVerified ? "contact.numberVerified" : "contactPrefs.unverified")}</span></span>
+        ) : (
+          <span className="small muted">{t("contactPrefs.noNumber")}</span>
+        )}
+        {reauth.prompt}
+        {!contact.numberVerified && !reauth.prompt && (
+          <>
+            <span className="small muted">{t("contactPrefs.typeNumber")}</span>
+            <div className="row">
+              <input className="input grow ltr" inputMode="tel" value={number} onChange={(e) => setNumber(e.target.value)} placeholder="05X XXX XXXX" dir="ltr" />
+              <AsyncButton className="btn" disabled={number.trim().length < 6} onClick={() => save({ whatsapp: contact.whatsapp, calls: contact.calls }, number.trim())}>{t("common.save")}</AsyncButton>
             </div>
-          </div>
-          <button className="btn sm" style={{ marginTop: "var(--s4)" }} onClick={() => setEditing(true)}>{t("profile.replace")}</button>
-        </div>
-      ) : (
-        <div className="card">
-          <div className="small muted">{t("profile.payoutWhy")}</div>
-          <button className="btn sm" style={{ marginTop: "var(--s3)" }} onClick={() => setEditing(true)}><IconPlus size={16} /> {t("profile.addPayout")}</button>
-        </div>
-      )}
+            {!me.phone && <span className="tiny muted">{t("contactPrefs.verifyHint")}</span>}
+          </>
+        )}
+        {err && <Notice kind="bad">{err}</Notice>}
+        <span className="tiny muted"><IconShield size={14} /> {t("contactPrefs.private")}</span>
+      </div>
       {me.sellerStatus === "unverified" || me.sellerStatus === "rejected" ? (
         <VerifyRequest onDone={refresh} />
       ) : (
         <div className="card row" style={{ marginTop: "var(--s3)" }}>
-          <IconShield /> {me.sellerStatus === "verified" ? t("account.verified") : t("account.verifyPending")}
+          <IconVerified /> {me.sellerStatus === "verified" ? t("account.verified") : t("account.verifyPending")}
         </div>
       )}
     </>
   );
 }
 
-/** Asking to be verified; shops add their commercial registration and VAT number for staff to check. */
 function VerifyRequest({ onDone }: { onDone: () => Promise<unknown> | void }) {
   const { t } = useI18n();
   const [shop, setShop] = useState(false);
@@ -262,10 +257,10 @@ function YourData() {
   const { refresh } = useSession();
   const nav = useNavigate();
   const [open, setOpen] = useState(false);
-  const [check, setCheck] = useState<{ openOrders: number; pendingPayouts: number } | null>(null);
+  const [check, setCheck] = useState<{ reservedDeals: number; openDeals: number } | null>(null);
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const blocked = !!check && (check.openOrders > 0 || check.pendingPayouts > 0);
+  const blocked = !!check && check.reservedDeals > 0;
   return (
     <section className="card stack" style={{ marginTop: "var(--s5)" }} aria-labelledby="your-data">
       <strong id="your-data">{t("data.title")}</strong>
@@ -285,7 +280,8 @@ function YourData() {
       ) : (
         <div className="stack">
           <Notice kind="warn">{t("data.deleteWarn")}</Notice>
-          {blocked && <Notice kind="bad">{t("data.deleteBlocked", { o: check!.openOrders, p: check!.pendingPayouts })}</Notice>}
+          {blocked && <Notice kind="bad">{t("data.deleteBlocked", { n: check!.reservedDeals })}</Notice>}
+          {!blocked && !!check?.openDeals && <Notice>{t("data.deleteOpenDeals", { n: check.openDeals })}</Notice>}
           {!blocked && (
             <>
               <Field label={t("data.typeDelete")}>
@@ -337,8 +333,8 @@ function SettingsTab() {
           {me.unreadNotifications > 0 && <span className="badge-dot" style={{ position: "static" }}>{me.unreadNotifications}</span>}
           <IconNext size={18} className="muted" />
         </Link>
-        <Link className="list-item" to="/favorites"><IconHeart /> <span className="grow">{t("account.favorites")}</span><IconNext size={18} className="muted" /></Link>
-        <Link className="list-item" to="/offers"><IconTag /> <span className="grow">{t("account.offers")}</span><IconNext size={18} className="muted" /></Link>
+        <Link className="list-item" to="/saved"><IconHeart /> <span className="grow">{t("account.favorites")}</span><IconNext size={18} className="muted" /></Link>
+        <Link className="list-item" to="/saved?tab=searches"><IconSearch /> <span className="grow">{t("saved.searches")}</span><IconNext size={18} className="muted" /></Link>
         <Link className="list-item" to="/support"><IconChat /> <span className="grow">{t("account.support")}</span><IconNext size={18} className="muted" /></Link>
       </div>
       <div className="card" style={{ padding: 0, marginTop: "var(--s5)" }} aria-label={t("info.more")} role="navigation">
@@ -364,8 +360,7 @@ function SettingsTab() {
 }
 
 type Profile = {
-  address: Address | null;
-  payout: { holderName: string; bankCode: string; ibanLast4: string } | null;
+  contact: { whatsapp: boolean; calls: boolean; number: string | null; numberVerified: boolean };
 };
 
 /** New accounts are named "Member 1234" / "عضو 1234" until the person picks a name. */
@@ -541,265 +536,10 @@ function ContactRow({ kind, value }: { kind: "email" | "phone"; value: string | 
   );
 }
 
-const EMPTY_ADDRESS: Address = { recipient: "", city: "", district: "", street: "", buildingNo: "", postalCode: "", additionalNo: null, shortCode: null, notes: null };
-
-// Arabic keyboard → the Latin key in the same place, so "RRRD" typed without switching layout
-// (as "ققق ي") still becomes RRRD. Short addresses only use Latin letters.
-const AR_KEYS: Record<string, string> = {
-  ض: "Q", ص: "W", ث: "E", ق: "R", ف: "T", غ: "Y", ع: "U", ه: "I", خ: "O", ح: "P",
-  ش: "A", س: "S", ي: "D", ب: "F", ل: "G", ا: "H", ت: "J", ن: "K", م: "L",
-  ئ: "Z", ء: "X", ؤ: "C", ر: "V", ى: "N", ة: "M", أ: "H", إ: "H", آ: "H",
-};
-const toShortCode = (s: string) =>
-  westernDigits(s)
-    .replace(/لا/g, "B")
-    .replace(/[؀-ۿ]/g, (c) => AR_KEYS[c] ?? "")
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, 8);
-const SHORT_CODE = /^[A-Z]{4}\d{4}$/;
-
-type Lookup =
-  | { state: "idle" | "loading" }
-  | { state: "found"; address: Omit<Address, "recipient" | "notes"> }
-  | { state: "not_found" | "unavailable" };
-
-function AddressForm({ initial, defaultRecipient, defaultCity, onCancel, onDone }: { initial: Address | null; defaultRecipient: string; defaultCity: string | null; onCancel?: () => void; onDone: () => void }) {
-  const { t, locale } = useI18n();
-  const toast = useToast();
-  const [a, setA] = useState<Address>(
-    initial ?? { ...EMPTY_ADDRESS, recipient: defaultRecipient, city: SA_CITIES.find((c) => c.en === defaultCity || c.ar === defaultCity)?.en ?? "" },
-  );
-  // The short address comes first; the full form opens only if the person doesn't know it or it isn't found.
-  const [manual, setManual] = useState(!!initial && !initial.shortCode);
-  const [code, setCode] = useState(initial?.shortCode ?? "");
-  const [lookup, setLookup] = useState<Lookup>(initial?.shortCode ? { state: "found", address: initial } : { state: "idle" });
-  const latest = useRef("");
-  const [touched, setTouched] = useState<Record<string, boolean>>({});
-  const [error, setError] = useState<string | null>(null);
-  const up = (k: keyof Address, v: string) => setA((x) => ({ ...x, [k]: v }));
-  const blur = (k: string) => () => setTouched((x) => ({ ...x, [k]: true }));
-
-  const onCode = async (raw: string) => {
-    const c = toShortCode(raw);
-    setCode(c);
-    latest.current = c;
-    if (!SHORT_CODE.test(c)) {
-      setLookup({ state: "idle" });
-      setA((x) => ({ ...x, shortCode: null }));
-      return;
-    }
-    // The 8th character starts the lookup straight away; answers for an older code are ignored.
-    setLookup({ state: "loading" });
-    try {
-      const r = await api<{ found: true; address: Omit<Address, "recipient" | "notes"> } | { found: false; reason: "not_found" | "unavailable" }>(`/api/address/lookup?code=${c}`);
-      if (latest.current !== c) return;
-      if (r.found) {
-        setLookup({ state: "found", address: r.address });
-        setA((x) => ({ ...x, ...r.address }));
-        setManual(false);
-      } else {
-        setLookup({ state: r.reason });
-        setA((x) => ({ ...x, shortCode: c }));
-        setManual(true);
-      }
-    } catch {
-      if (latest.current === c) {
-        setLookup({ state: "unavailable" });
-        setManual(true);
-      }
-    }
-  };
-
-  const problems: Partial<Record<keyof Address, string>> = {};
-  if (a.recipient.trim().split(/\s+/).filter(Boolean).length < 2) problems.recipient = t("addr.err.recipient");
-  if (!a.city) problems.city = t("addr.err.city");
-  if (a.district.trim().length < 2) problems.district = t("addr.err.district");
-  if (a.street.trim().length < 2) problems.street = t("addr.err.street");
-  if (!/^\d{4}$/.test(a.buildingNo)) problems.buildingNo = t("addr.err.building");
-  if (!/^\d{5}$/.test(a.postalCode)) problems.postalCode = t("addr.err.postal");
-  if (a.additionalNo && !/^\d{4}$/.test(a.additionalNo)) problems.additionalNo = t("addr.err.additional");
-  if (a.shortCode && !SHORT_CODE.test(a.shortCode)) problems.shortCode = t("addr.err.short");
-  const show = (k: keyof Address) => (touched[k] ? problems[k] : undefined);
-  const valid = Object.keys(problems).length === 0;
-  const found = lookup.state === "found" && !manual;
-
-  const text = (k: "recipient" | "district" | "street", label: MessageKey, opts: { hint?: MessageKey; auto?: string; max: number }) => (
-    <Field label={t(label)} hint={opts.hint && t(opts.hint)} error={show(k)}>
-      {(id, d) => <input id={id} className="input" value={a[k]} onChange={(e) => up(k, e.target.value)} onBlur={blur(k)} aria-describedby={d} aria-invalid={!!show(k) || undefined} autoComplete={opts.auto} maxLength={opts.max} dir="auto" />}
-    </Field>
-  );
-  const num = (k: "buildingNo" | "postalCode" | "additionalNo", label: MessageKey, len: number, hint: MessageKey, optional?: boolean) => (
-    <Field label={t(label)} hint={t(hint)} error={show(k)} optional={optional}>
-      {(id, d) => (
-        <input id={id} className="input ltr num" inputMode="numeric" placeholder={"0".repeat(len)} value={a[k] ?? ""} onChange={(e) => up(k, onlyDigits(e.target.value, len))} onBlur={blur(k)} aria-describedby={d} aria-invalid={!!show(k) || undefined} autoComplete={k === "postalCode" ? "postal-code" : "off"} />
-      )}
-    </Field>
-  );
-
-  return (
-    <div className="card">
-      <Field label={t("addr.short")} hint={t("addr.shortWhere")} optional={manual}>
-        {(id, d) => (
-          <div style={{ position: "relative" }}>
-            <input
-              id={id}
-              className="input ltr"
-              placeholder="RRRD2929"
-              value={code}
-              onChange={(e) => onCode(e.target.value)}
-              aria-describedby={d}
-              autoCapitalize="characters"
-              autoComplete="off"
-              spellCheck={false}
-              autoFocus={!initial}
-              style={{ fontSize: 20, fontWeight: 600, letterSpacing: "0.12em", minHeight: 56, paddingInlineEnd: 44 }}
-            />
-            <span style={{ position: "absolute", insetInlineEnd: 14, top: "50%", transform: "translateY(-50%)", display: "grid" }} aria-hidden>
-              {lookup.state === "loading" ? <span className="spinner" /> : found ? <span style={{ color: "var(--green)", display: "grid" }}><IconCheck size={20} /></span> : null}
-            </span>
-          </div>
-        )}
-      </Field>
-      <div aria-live="polite">
-        {lookup.state === "not_found" && <div style={{ marginTop: "var(--s3)" }}><Notice kind="warn">{t("addr.notFound", { c: code })}</Notice></div>}
-        {lookup.state === "unavailable" && <div style={{ marginTop: "var(--s3)" }}><Notice>{t("addr.unavailable")}</Notice></div>}
-      </div>
-
-      {found && (
-        <div style={{ marginTop: "var(--s3)", padding: "var(--s3) var(--s4)", background: "var(--tile)", borderRadius: "var(--r)" }}>
-          <div className="small" dir="auto" style={{ whiteSpace: "pre-line" }}>{formatAddress({ ...a, recipient: "", notes: null }, locale).trim()}</div>
-          <button type="button" className="link" style={{ marginTop: "var(--s2)" }} onClick={() => setManual(true)}>{t("addr.notRight")}</button>
-        </div>
-      )}
-      {!manual && !found && (
-        <button type="button" className="link" style={{ marginTop: "var(--s3)" }} onClick={() => setManual(true)}>{t("addr.dontKnow")}</button>
-      )}
-
-      {manual && (
-        <div style={{ marginTop: "var(--s5)", paddingTop: "var(--s4)", borderTop: "1px solid var(--line)" }}>
-          <Field label={t("account.city")} error={show("city")}>
-            {(id, d) => <CitySelect id={id} value={a.city} onChange={(v) => { up("city", v); blur("city")(); }} describedBy={d} invalid={!!show("city")} />}
-          </Field>
-          {text("district", "addr.district", { auto: "address-level3", max: 60 })}
-          {text("street", "addr.street", { auto: "address-line1", max: 80 })}
-          <div className="grid" style={{ marginTop: "var(--s4)" }}>
-            <div>{num("buildingNo", "addr.building", 4, "addr.buildingHint")}</div>
-            <div>{num("postalCode", "addr.postal", 5, "addr.postalHint")}</div>
-          </div>
-          <div style={{ marginTop: "var(--s4)" }}>{num("additionalNo", "addr.additional", 4, "addr.additionalHint", true)}</div>
-        </div>
-      )}
-
-      {(found || manual) && (
-        <div style={{ marginTop: "var(--s5)" }}>
-          {text("recipient", "addr.recipient", { hint: "addr.recipientHint", auto: "name", max: 60 })}
-          <Field label={t("addr.notes")} hint={t("addr.notesHint")} optional>
-            {(id, d) => <input id={id} className="input" value={a.notes ?? ""} onChange={(e) => up("notes", e.target.value)} aria-describedby={d} maxLength={120} dir="auto" />}
-          </Field>
-        </div>
-      )}
-
-      {error && <div style={{ marginTop: "var(--s3)" }}><Notice kind="bad">{error}</Notice></div>}
-      {(found || manual) && (
-        <div className="row" style={{ marginTop: "var(--s5)" }}>
-          <AsyncButton
-            className="btn primary"
-            onClick={async () => {
-              setTouched(Object.fromEntries(Object.keys(EMPTY_ADDRESS).map((k) => [k, true])));
-              if (!valid) return;
-              setError(null);
-              try {
-                await api("/api/me/address", { method: "PUT", body: { ...a, additionalNo: a.additionalNo || null, shortCode: a.shortCode || (SHORT_CODE.test(code) ? code : null), notes: a.notes?.trim() || null } });
-                toast(t("common.saved"));
-                onDone();
-              } catch (e) {
-                setError(errText(e));
-              }
-            }}
-          >
-            {t("common.save")}
-          </AsyncButton>
-          {onCancel && <button type="button" className="btn ghost" onClick={onCancel}>{t("profile.cancel")}</button>}
-        </div>
-      )}
-      {!found && !manual && onCancel && (
-        <div className="row" style={{ marginTop: "var(--s4)" }}><button type="button" className="btn ghost" onClick={onCancel}>{t("profile.cancel")}</button></div>
-      )}
-    </div>
-  );
-}
-
-function PayoutForm({ onDone }: { onDone: () => void }) {
-  const { t, locale } = useI18n();
-  const toast = useToast();
-  const [holder, setHolder] = useState("");
-  const [iban, setIban] = useState("");
-  const [confirm, setConfirm] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const reauth = useReauth();
-  const check = checkIban(iban);
-  const ibanMsg =
-    check.state === "bad_format" ? t("iban.badFormat") : check.state === "bad_checksum" ? t("iban.badChecksum") : null;
-  const holderOk = holder.trim().split(/\s+/).length >= 2 && !/\d/.test(holder);
-  return (
-    <div className="card">
-      <div className="small muted" style={{ marginBottom: "var(--s4)" }}>{t("payout.intro")}</div>
-      <Field label={t("payout.holder")} hint={t("payout.holderHint")}>
-        {(id, d) => <input id={id} className="input" value={holder} onChange={(e) => setHolder(e.target.value)} aria-describedby={d} autoComplete="name" maxLength={80} dir="auto" autoFocus />}
-      </Field>
-      <Field label={t("payout.iban")} hint={t("payout.ibanHint")} error={ibanMsg}>
-        {(id, d) => (
-          <input
-            id={id}
-            className="input ltr num"
-            inputMode="text"
-            placeholder="SA00 0000 0000 0000 0000 0000"
-            value={iban}
-            onChange={(e) => setIban(formatIban(e.target.value))}
-            aria-describedby={d}
-            aria-invalid={!!ibanMsg || undefined}
-            autoCapitalize="characters"
-            autoComplete="off"
-            spellCheck={false}
-            style={{ fontVariantNumeric: "tabular-nums", paddingInline: "var(--s3)" }}
-          />
-        )}
-      </Field>
-      {(check.bank || check.state === "ok") && (
-        <div className="small" style={{ marginTop: "var(--s2)", color: check.state === "ok" ? "var(--green)" : "var(--grey)" }} aria-live="polite">
-          {check.state === "ok" && <IconCheck size={14} />} {check.bank ? check.bank[locale] : t("profile.bankUnknown")}
-          {check.state === "ok" && ` · ${t("iban.ok")}`}
-        </div>
-      )}
-      <label className="check-row" style={{ marginTop: "var(--s4)" }}>
-        <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
-        <span className="small">{t("payout.confirm")}</span>
-      </label>
-      {error && <div style={{ marginTop: "var(--s3)" }}><Notice kind="bad">{error}</Notice></div>}
-      {reauth.prompt ? (
-        <div style={{ marginTop: "var(--s4)" }}>{reauth.prompt}</div>
-      ) : (
-        <FormActions
-          onCancel={onDone}
-          disabled={!holderOk || check.state !== "ok" || !confirm}
-          onSave={() =>
-            reauth.guard(async () => {
-              await api("/api/me/payout", { method: "PUT", body: { holderName: holder, iban, confirm: true } });
-              toast(t("payout.saved"));
-              onDone();
-            }, setError)
-          }
-        />
-      )}
-    </div>
-  );
-}
-
 type ReauthChallenge = { challengeId: string; sentTo: string; devCode?: string };
 
 /**
- * Sign-in details and the payout account change only after a fresh code to the account's own e-mail or phone.
+ * Sign-in details and the number buyers are sent to change only after a fresh code to the account's own e-mail or phone.
  * `guard(action, setError)` runs the action; when the server asks to confirm it's you, it sends that code, shows
  * `prompt` in place of the form, and runs the action again once the code is confirmed. Other errors go to setError.
  */
@@ -906,36 +646,6 @@ function StaffMfa() {
         </>
       )}
     </section>
-  );
-}
-
-type Fav = { id: string; title: string; priceCents: number; currency: string; available: boolean; coverUrl: string | null };
-
-export function Favorites() {
-  const { t, money } = useI18n();
-  const { me, loading: sLoading } = useSession();
-  const { data, error, loading, reload } = useAsync(() => (me ? api<{ favorites: Fav[] }>("/api/favorites") : Promise.resolve({ favorites: [] })), [me?.id]);
-  if (!sLoading && !me) return <Navigate to="/signin?next=/favorites" replace />;
-  return (
-    <div style={{ maxWidth: 640, margin: "0 auto" }}>
-      <PageHeader title={t("account.favorites")} back />
-      {loading && !data ? <Loading /> : error ? <ErrorState error={error} onRetry={reload} /> : !data!.favorites.length ? (
-        <Empty title={t("fav.empty")} body={t("fav.emptyBody")} />
-      ) : (
-        <div className="list">
-          {data!.favorites.map((f) => (
-            <Link key={f.id} to={`/l/${f.id}`} className="list-item">
-              {f.coverUrl ? <img src={f.coverUrl} alt="" /> : <div className="ph" />}
-              <div className="grow">
-                <div className="t" dir="auto">{f.title}</div>
-                <div className="s">{f.available ? money(f.priceCents, f.currency) : t("fav.unavailable")}</div>
-              </div>
-              <IconNext size={18} className="muted" />
-            </Link>
-          ))}
-        </div>
-      )}
-    </div>
   );
 }
 

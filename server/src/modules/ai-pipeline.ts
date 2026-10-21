@@ -6,7 +6,7 @@ import { config } from "../config.js";
 import { SYSTEM, one, tx } from "../lib/db.js";
 import { NOTIFY, notify } from "../lib/i18n.js";
 import { log } from "../lib/logger.js";
-import { getSetting } from "../lib/money.js";
+import { getSetting } from "../lib/settings.js";
 import type { Specs } from "./listing-rules.js";
 
 const MSG = {

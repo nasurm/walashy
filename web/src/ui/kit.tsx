@@ -5,8 +5,7 @@ import { RIYAL, useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
 import { useFavorites } from "../lib/favorites";
 import { useRequireAuth } from "../lib/session";
-import { useAppConfig } from "../lib/appConfig";
-import { IconAlert, IconBack, IconCheck, IconHeart, IconInfo, IconMinus, IconPlus, IconScan, IconX } from "./icons";
+import { IconAlert, IconBack, IconBolt, IconCheck, IconHeart, IconInfo, IconMinus, IconPlus, IconScan, IconShield, IconStar, IconVerified, IconWhatsApp, IconX } from "./icons";
 
 // ---------------------------------------------------------------------------
 // Page chrome
@@ -87,27 +86,6 @@ export function WarrantyText({ w }: { w: Warranty | undefined }) {
   const { t, date } = useI18n();
   if (!w) return null;
   return <>{w.type === "manufacturer" ? t("warranty.manufacturerUntil", { d: date(w.until!, { month: "short", year: "numeric" }) }) : t("warranty.sellerMonths", { n: w.months! })}</>;
-}
-
-/** The ways to pay this store's payment page offers, and "split it" when Tabby or Tamara is on. */
-export function PaymentMethods({ totalCents, currency }: { totalCents?: number; currency?: string }) {
-  const { t, money } = useI18n();
-  const { paymentMethods: m } = useAppConfig();
-  if (!m.length) return null;
-  const bnpl = ["tabby", "tamara"].filter((x) => m.includes(x));
-  return (
-    <div className="pay-methods small muted">
-      <span>{t("pay.methods")}: {m.map((x) => t(`pay.${x}` as MessageKey)).join(" · ")}</span>
-      {bnpl.length > 0 && totalCents ? (
-        <span>{t("pay.split", { amount: money(Math.ceil(totalCents / 4), currency ?? "SAR"), via: bnpl.map((x) => t(`pay.${x}` as MessageKey)).join(t("pay.or")) })}</span>
-      ) : null}
-    </div>
-  );
-}
-
-export function SandboxBanner({ show = true }: { show?: boolean }) {
-  const { t } = useI18n();
-  return show ? <div className="sandbox-banner">{t("common.sandbox")}</div> : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -322,9 +300,100 @@ export type ListingSummary = {
   coverUrl: string | null;
   city: string;
   quantityAvailable: number;
-  seller: { displayName: string; verified: boolean; rating: number | null; reviewCount: number };
+  seller: { displayName: string; verified: boolean; rating: number | null; reviewCount: number; whatsapp?: boolean; phoneVerified?: boolean };
   quote?: { quantity: number; totalCents: number; deliveryFeeCents: number; fulfillment: string };
+  priceVerdict?: Verdict | null;
+  wasCents?: number | null;
+  negotiable?: boolean;
 };
+
+// ---------------------------------------------------------------------------
+// Price intelligence and trust: the reasons to buy here instead of anywhere else
+// ---------------------------------------------------------------------------
+export type Verdict = "great" | "fair" | "high";
+export type PriceGuide = { lowCents: number; typicalCents: number; highCents: number; basis: { listings: number; deals: number; newPrice: boolean }; confidence: "high" | "medium" | "low" };
+
+/** "Great price" / "Fair price" / "Above market", from the price guide. */
+export function VerdictTag({ v, size }: { v: Verdict | null | undefined; size?: "sm" }) {
+  const { t } = useI18n();
+  if (!v) return null;
+  return <span className={`verdict v-${v}${size === "sm" ? " sm" : ""}`}>{t(`verdict.${v}`)}</span>;
+}
+
+/**
+ * The market band for this phone (25th–75th percentile, typical in the middle) with a marker for one price.
+ * Mirrors in Arabic: low is always at the start of the reading direction.
+ */
+export function PriceGuideBar({ guide, priceCents, currency, label }: { guide: PriceGuide; priceCents?: number | null; currency: string; label?: string }) {
+  const { t, money } = useI18n();
+  const lo = guide.lowCents * 0.8;
+  const hi = guide.highCents * 1.2;
+  const pos = (c: number) => `${Math.max(0, Math.min(100, ((c - lo) / (hi - lo)) * 100))}%`;
+  const basis =
+    guide.basis.newPrice
+      ? t("guide.basisNew")
+      : t("guide.basis", { l: guide.basis.listings, d: guide.basis.deals });
+  return (
+    <div className="guide" role="group" aria-label={label ?? t("guide.title")}>
+      <div className="guide-head">
+        <span className="guide-title">{label ?? t("guide.title")}</span>
+        <span className="guide-range num">{money(guide.lowCents, currency)} – {money(guide.highCents, currency)}</span>
+      </div>
+      <div className="guide-track" aria-hidden>
+        <span className="band" style={{ insetInlineStart: pos(guide.lowCents), insetInlineEnd: `calc(100% - ${pos(guide.highCents)})` }} />
+        <span className="typical" style={{ insetInlineStart: pos(guide.typicalCents) }} />
+        {priceCents ? <span className="mark" style={{ insetInlineStart: pos(priceCents) }} /> : null}
+      </div>
+      <div className="guide-foot tiny muted">
+        <span>{t("guide.typical", { p: money(guide.typicalCents, currency) })}</span>
+        <span>{basis}{guide.confidence === "low" && !guide.basis.newPrice ? ` · ${t("guide.estimate")}` : ""}</span>
+      </div>
+    </div>
+  );
+}
+
+export type Trust = {
+  sales: number;
+  purchases: number;
+  rating: { average: number | null; count: number };
+  replyMinutes: number | null;
+  replyRate: number | null;
+  phoneVerified: boolean;
+  verifiedShop: boolean;
+  memberSince: string;
+  badges: ("verified_shop" | "verified_number" | "fast_reply" | "trusted")[];
+};
+
+const BADGE_ICON = { verified_shop: IconVerified, verified_number: IconShield, fast_reply: IconBolt, trusted: IconStar } as const;
+
+/** Earned signals only, each from real activity on Walashy. */
+export function TrustBadges({ trust, compact }: { trust: Trust; compact?: boolean }) {
+  const { t } = useI18n();
+  if (!trust.badges.length) return null;
+  return (
+    <ul className={`badges${compact ? " compact" : ""}`} aria-label={t("trust.badges")}>
+      {trust.badges.map((b) => {
+        const Icon = BADGE_ICON[b];
+        return (
+          <li key={b} className={`badge b-${b}`} title={t(`badge.${b}.hint`)}>
+            <Icon size={14} /> {t(`badge.${b}`)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** "Usually replies within 20 minutes · 3 sales · 4.8 ★" */
+export function TrustLine({ trust }: { trust: Trust }) {
+  const { t } = useI18n();
+  const parts: string[] = [];
+  if (trust.replyMinutes != null) parts.push(trust.replyMinutes < 60 ? t("trust.replyMin", { n: trust.replyMinutes }) : t("trust.replyHours", { n: Math.round(trust.replyMinutes / 60) }));
+  if (trust.sales) parts.push(t("trust.sales", { n: trust.sales }));
+  if (trust.rating.count) parts.push(t("listing.ratingLine", { avg: trust.rating.average ?? "", n: trust.rating.count }));
+  if (!parts.length) parts.push(t("trust.new"));
+  return <span>{parts.join(" · ")}</span>;
+}
 
 /** Saves or unsaves a listing. Sits on the photo, outside the card's link, so it is its own control. */
 export function HeartButton({ id, title }: { id: string; title: string }) {
@@ -358,15 +427,22 @@ export function ListingCard({ l, index = 0, compact }: { l: ListingSummary; inde
         </div>
         <h3 className="title"><bdi>{l.title}</bdi></h3>
         <div className="cond"><Grade c={l.condition} /> {t(`cond.${l.condition}` as MessageKey)}</div>
-        <div className="price">{money(l.priceCents, l.currency)}</div>
+        <div className="price">
+          {money(l.priceCents, l.currency)}
+          {l.wasCents ? <s className="was">{money(l.wasCents, l.currency)}</s> : null}
+        </div>
         {multi && (
           <div className="total num">
             {t("browse.totalFor", { total: money(l.quote!.totalCents, l.currency), n: l.quote!.quantity })}
             {l.quote!.deliveryFeeCents > 0 && ` · ${t("browse.inclDelivery")}`}
           </div>
         )}
-        {l.savingsPct ? <div className="save">{t("card.saveVsNew", { p: l.savingsPct })}</div> : null}
-        {l.warranty ? <div className="tiny muted"><IconCheck size={12} /> {t("warranty.badge")}</div> : null}
+        <div className="card-meta">
+          <VerdictTag v={l.priceVerdict} size="sm" />
+          {!l.priceVerdict && l.savingsPct ? <span className="save">{t("card.saveVsNew", { p: l.savingsPct })}</span> : null}
+          {l.warranty ? <span className="tiny muted"><IconCheck size={12} /> {t("warranty.badge")}</span> : null}
+          {l.seller.whatsapp && <span className="wa" title={t("contact.whatsappOk")}><IconWhatsApp size={14} /><span className="sr-only">{t("contact.whatsappOk")}</span></span>}
+        </div>
       </Link>
       <HeartButton id={l.id} title={l.title} />
     </div>

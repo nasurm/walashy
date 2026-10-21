@@ -25,7 +25,10 @@ export const OPTIONAL_SPECS: Record<Category, string[]> = {
   laptop: ["graphics", "os_version", "screen_size", "year"],
 };
 
-/** Guided photo steps, in the order the seller is asked for them. */
+/**
+ * Guided photo steps, in the order the seller is asked for them. Only the first two are required, so a phone
+ * can go live in a couple of minutes; the rest are suggested (and the listing tips nudge for them later).
+ */
 export const PHOTO_VIEWS: Record<Category, { view: string; label: string; hint: string }[]> = {
   phone: [
     { view: "front", label: "Front", hint: "Screen facing the camera, phone switched off, on a plain surface." },
@@ -44,6 +47,8 @@ export const PHOTO_VIEWS: Record<Category, { view: string; label: string; hint: 
   ],
 };
 
+export const REQUIRED_VIEW_COUNT = 2;
+
 export const DAMAGE_VIEW = { view: "damage", label: "Damage", hint: "Close-up of each scratch, crack or dent you mentioned." };
 
 export function needsDamagePhoto(condition: string | null, defects: string): boolean {
@@ -54,7 +59,7 @@ type MediaRow = { id: string; kind: string; view: string | null; is_blurry: bool
 
 export function missingViews(category: Category, media: MediaRow[], condition: string | null, defects: string) {
   const have = new Set(media.filter((m) => m.kind === "photo" && !m.is_blurry).map((m) => m.view));
-  const required = [...PHOTO_VIEWS[category]];
+  const required = PHOTO_VIEWS[category].slice(0, REQUIRED_VIEW_COUNT);
   if (needsDamagePhoto(condition, defects)) required.push(DAMAGE_VIEW);
   return required.filter((v) => !have.has(v.view));
 }

@@ -147,12 +147,16 @@ describe("staff MFA", () => {
     expect((await ok.req("GET", "/api/admin/overview")).status).toBe(200);
   });
 
-  it("keeps payment operations to finance and admin roles", async () => {
-    const mod = await staff("moderator");
-    expect((await mod.req("GET", "/api/admin/payments")).status).toBe(403);
-    expect((await mod.req("POST", "/api/admin/orders/00000000-0000-4000-8000-000000000000/refund", { amountCents: 100, reason: "test" })).status).toBe(403);
+  it("keeps deal transcripts to moderation roles and settings to admins", async () => {
+    const id = "00000000-0000-4000-8000-000000000000";
     const fin = await staff("finance");
-    expect((await fin.req("GET", "/api/admin/payments")).status).toBe(200);
-    expect((await fin.req("PUT", "/api/admin/settings/fees", { percent_bps: 600, fixed_cents: 0 })).status).toBe(403);
+    expect((await fin.req("GET", "/api/admin/deals")).status).toBe(200);
+    expect((await fin.req("GET", `/api/admin/deals/${id}`)).status).toBe(403);
+    const mod = await staff("moderator");
+    expect((await mod.req("GET", `/api/admin/deals/${id}`)).status).toBe(404);
+    expect((await mod.req("PUT", "/api/admin/settings/ai", { enabled: false, daily_budget_cents: 0, user_daily_limit: 0 })).status).toBe(403);
+    // There is no fee to set any more.
+    const admin = await staff("admin");
+    expect((await admin.req("PUT", "/api/admin/settings/fees", { percent_bps: 600, fixed_cents: 0 })).status).toBe(400);
   });
 });

@@ -11,7 +11,9 @@ describe("manual listing", () => {
     let view = (await seller.req("GET", `/api/listings/${id}/edit`)).json;
     const codes = view.readyProblems.map((p: any) => p.code);
     expect(codes).toEqual(expect.arrayContaining(["spec_missing", "condition_missing", "price_missing", "photo_missing"]));
-    expect(view.missingViews.map((v: any) => v.view)).toEqual(["front", "back", "left", "right", "screen_on"]);
+    // Two photos are required; the other views are suggested, not demanded.
+    expect(view.missingViews.map((v: any) => v.view)).toEqual(["front", "back"]);
+    expect(view.photoSteps.map((v: any) => v.view)).toEqual(["front", "back", "left", "right", "screen_on", "damage"]);
 
     view = (
       await seller.req("PATCH", `/api/listings/${id}`, {
@@ -45,7 +47,7 @@ describe("manual listing", () => {
     const detail = await anon()("GET", `/api/catalog/listings/${id}`);
     expect(detail.status).toBe(200);
     expect(detail.json.title).toBe("Samsung Galaxy S21, 256 GB");
-    expect(detail.json.photos).toHaveLength(6);
+    expect(detail.json.photos).toHaveLength(3); // front, back, and the damage close-up
     expect(JSON.stringify(detail.json)).not.toContain(seller.phone.slice(-7));
   });
 

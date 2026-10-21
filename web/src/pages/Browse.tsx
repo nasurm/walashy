@@ -1,15 +1,15 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
-import { IconBack, IconChat, IconFilter, IconNext, IconShield, IconVerified, IconX } from "../ui/icons";
-import { Empty, ErrorState, Grade, GradeGuide, ListingCard, Notice, type ListingSummary } from "../ui/kit";
+import { IconAlertOn, IconBack, IconChat, IconFilter, IconNext, IconShield, IconVerified, IconX } from "../ui/icons";
+import { AsyncButton, Empty, ErrorState, Grade, GradeGuide, ListingCard, Notice, useToast, type ListingSummary } from "../ui/kit";
 import { useAsync } from "../lib/useAsync";
 import { useAppConfig } from "../lib/appConfig";
 import { HomeBanners } from "../ui/Banners";
 import { hasSeenWelcome } from "../lib/firstVisit";
-import { useSession } from "../lib/session";
+import { useRequireAuth, useSession } from "../lib/session";
 
 // Tabs come from the catalog staff manage in the console: what exists, its names and its order.
 type Named = { labelEn: string; labelAr: string };
@@ -29,7 +29,6 @@ type SearchResponse = {
   notice: string | null;
   results: (ListingSummary & { productId: string })[];
 };
-type Demand = { products: { productId: string; brand: string; name: string; bestOfferCents: number; offerCount: number; units: number; lowestAskCents: number | null; currency: string }[] };
 type Patch = Record<string, string | null>;
 
 const PAGE = 48;
@@ -186,15 +185,14 @@ export function Browse() {
       )}
       {home && (
         <div className="trust-line">
-          <span><IconVerified size={16} /> {t("trust.checked")}</span>
-          <span><IconShield size={16} /> {t("trust.protected")}</span>
-          <span><IconChat size={16} /> {t("trust.private")}</span>
+          <span><IconShield size={16} /> {t("trust.free")}</span>
+          <span><IconChat size={16} /> {t("trust.direct")}</span>
+          <span><IconVerified size={16} /> {t("trust.tracked")}</span>
           <Link to="/welcome" className="link">{t("welcome.learnMore")}</Link>
         </div>
       )}
 
       {home && <DealsRow />}
-      {home && <DemandBoard />}
 
       <section className="catalog" aria-labelledby="catalog-title" style={{ marginTop: home ? "var(--s7)" : "var(--s5)" }}>
         <aside className="filters-panel" aria-label={t("browse.filters")}>{filters}</aside>
@@ -204,6 +202,7 @@ export function Browse() {
             <h2 id="catalog-title" dir="auto">{q ? t("catalog.for", { q }) : t(category === "laptop" ? "catalog.heading.laptop" : "catalog.heading")}</h2>
             {data && <span className="count" aria-live="polite">{t(category === "laptop" ? "catalog.count.laptop" : "catalog.count", { n: total })}</span>}
             <span className="spacer" />
+            {!home && <SaveSearch params={params} label={q || chips.map((c) => c.label).join(" · ") || t("browse.all")} />}
             <button className="btn sm filter-btn" onClick={() => sheet.current?.showModal()} aria-haspopup="dialog">
               <IconFilter size={18} /> {chips.length ? t("filters.active", { n: chips.length }) : t("filters.open")}
             </button>
@@ -245,7 +244,7 @@ export function Browse() {
                 action={
                   <div className="row wrap" style={{ justifyContent: "center" }}>
                     {chips.length > 0 && <button className="btn" onClick={clearAll}>{t("filters.clear")}</button>}
-                    <Link className="btn primary" to={`/offer/new?q=${encodeURIComponent(q ?? "")}`}>{t("browse.makeOffer")}</Link>
+                    <SaveSearch params={params} label={q || chips.map((c) => c.label).join(" · ") || t("browse.all")} primary />
                   </div>
                 }
               />
@@ -262,11 +261,7 @@ export function Browse() {
                   <button className="btn" onClick={() => setLimit((n) => n + PAGE)} disabled={loading}>{t("catalog.more")}</button>
                 </div>
               ) : null}
-              {q && data!.results[0] && (
-                <p className="small muted" style={{ marginTop: "var(--s6)", textAlign: "center" }}>
-                  <Link to={`/offer/new?product=${data!.results[0].productId}`}>{t("browse.makeOffer")}</Link>
-                </p>
-              )}
+
             </>
           )}
         </div>
@@ -338,23 +333,34 @@ function DealsRow() {
   );
 }
 
-/** What buyers are offering right now: tells sellers there is money waiting. */
-function DemandBoard() {
-  const { t, money } = useI18n();
-  const { data } = useAsync(() => api<Demand>("/api/catalog/demand"), []);
-  if (!data?.products.length) return null;
+const SAVED_KEYS = ["q", "category", "brand", "series", "model", "storage", "maxPrice", "minPrice", "minCondition", "delivery", "city"] as const;
+
+/** "Alert me": keeps this search and tells the buyer the moment a matching phone is listed. */
+function SaveSearch({ params, label, primary }: { params: URLSearchParams; label: string; primary?: boolean }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const requireAuth = useRequireAuth();
+  const [saved, setSaved] = useState(false);
+  useEffect(() => setSaved(false), [params]);
+  const query = Object.fromEntries(SAVED_KEYS.filter((k) => params.get(k)).map((k) => [k, params.get(k)!]));
+  if (!Object.keys(query).length) return null;
   return (
-    <Section title={t("home.demand")} hint={t("home.demandHint")} action={<Link className="link" to="/sell/new">{t("home.sellCta")}</Link>}>
-      <div className="demand">
-        {data.products.slice(0, 6).map((p) => (
-          <article key={p.productId} className="demand-item">
-            <h3 dir="auto">{p.name}</h3>
-            <span className="facts">{t("demand.count", { n: p.offerCount, u: p.units })}{p.lowestAskCents ? ` · ${t("demand.lowestAsk", { p: money(p.lowestAskCents, p.currency) })}` : ""}</span>
-            <span className="best"><span>{t("demand.best")}</span><b className="price">{money(p.bestOfferCents, p.currency)}</b></span>
-          </article>
-        ))}
-      </div>
-    </Section>
+    <AsyncButton
+      className={`btn sm ${primary ? "primary" : ""}`}
+      disabled={saved}
+      onClick={async () => {
+        if (!requireAuth()) return;
+        try {
+          await api("/api/saved-searches", { body: { label: label.slice(0, 80), query } });
+          setSaved(true);
+          toast(t("browse.alertOn"));
+        } catch (e) {
+          toast((e as ApiError).message);
+        }
+      }}
+    >
+      <IconAlertOn size={16} /> {saved ? t("browse.alertSaved") : t("browse.alertMe")}
+    </AsyncButton>
   );
 }
 

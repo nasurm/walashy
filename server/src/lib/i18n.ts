@@ -12,68 +12,77 @@ type Template = { en: string; ar: string };
 
 export const NOTIFY = {
   chat: { title: { en: "New message from {name}", ar: "رسالة جديدة من {name}" } },
-  orderPaid: {
-    title: { en: "New order: {title}", ar: "طلب جديد: {title}" },
-    body: { en: "Paid. Ship or prepare it for pickup within {days} days.", ar: "تم الدفع. اشحنه أو جهّزه للاستلام خلال {days} أيام." },
+  leadWhatsapp: {
+    title: { en: "{name} is interested in {title}", ar: "{name} مهتم بـ {title}" },
+    body: { en: "They're opening WhatsApp to message you. The deal is saved in Walashy.", ar: "يفتح واتساب ليراسلك. الصفقة محفوظة في Walashy." },
   },
-  orderConfirmed: {
-    title: { en: "Payment confirmed", ar: "تم تأكيد الدفع" },
-    body: { en: "Your order for {title} is paid. We'll tell you when it ships.", ar: "تم دفع طلبك لـ {title}. سنخبرك عند شحنه." },
+  leadCall: {
+    title: { en: "{name} is interested in {title}", ar: "{name} مهتم بـ {title}" },
+    body: { en: "They took your number to call you. The deal is saved in Walashy.", ar: "أخذ رقمك ليتصل بك. الصفقة محفوظة في Walashy." },
   },
-  paymentFailed: {
-    title: { en: "Payment didn't go through", ar: "لم تكتمل عملية الدفع" },
-    body: { en: "Nothing was charged and the items were released. You can try again.", ar: "لم يُخصم أي مبلغ وأُعيدت القطع للبيع. يمكنك المحاولة مرة أخرى." },
+  proposal: {
+    title: { en: "{name} proposed {amount}", ar: "اقترح {name} سعر {amount}" },
+    body: { en: "For {title}. Accept, decline or answer with your price.", ar: "على {title}. اقبل أو ارفض أو رُدّ بسعرك." },
   },
-  shipped: {
-    title: { en: "Your order is on its way", ar: "طلبك في الطريق" },
-    body: { en: "{title} has been sent. {note}", ar: "تم إرسال {title}. {note}" },
+  agreed: {
+    title: { en: "Price agreed: {amount}", ar: "تم الاتفاق على السعر: {amount}" },
+    body: { en: "{title}. Next: agree where and when to meet.", ar: "{title}. الخطوة التالية: اتفقا على مكان وموعد اللقاء." },
   },
-  readyForPickup: {
-    title: { en: "Ready for pickup", ar: "جاهز للاستلام" },
-    body: { en: "{title} is ready. Arrange the pickup in chat. {note}", ar: "{title} جاهز. نسّق موعد الاستلام في المحادثة. {note}" },
+  declined: {
+    title: { en: "{name} declined {amount}", ar: "رفض {name} سعر {amount}" },
+    body: { en: "For {title}. You can propose another price.", ar: "على {title}. يمكنك اقتراح سعر آخر." },
+  },
+  meetup: {
+    title: { en: "Meetup suggested by {name}", ar: "اقترح {name} موعد لقاء" },
+    body: { en: "{place} {when}", ar: "{place} {when}" },
+  },
+  reserved: {
+    title: { en: "Reserved for you: {title}", ar: "محجوز لك: {title}" },
+    body: { en: "{name} is holding it for you. Meet, check it and pay the seller directly.", ar: "{name} يحتفظ به لك. قابله وافحص الجهاز وادفع للبائع مباشرة." },
+  },
+  sellerConfirmed: {
+    title: { en: "Did you receive {title}?", ar: "هل استلمت {title}؟" },
+    body: { en: "{name} confirmed the handover. Confirm it too to complete the deal.", ar: "أكّد {name} التسليم. أكّده أنت أيضاً لإتمام الصفقة." },
+  },
+  buyerConfirmed: {
+    title: { en: "{name} confirmed receiving {title}", ar: "أكّد {name} استلام {title}" },
+    body: { en: "Confirm the handover to complete the deal.", ar: "أكّد التسليم لإتمام الصفقة." },
   },
   completed: {
-    title: { en: "Buyer confirmed delivery", ar: "أكد المشتري الاستلام" },
-    body: { en: "Your payout of {amount} is scheduled.", ar: "تمت جدولة تحويل مبلغ {amount} لك." },
+    title: { en: "Deal completed: {title}", ar: "اكتملت الصفقة: {title}" },
+    body: { en: "Your bill of sale is ready. Rate {name} to help others.", ar: "عقد البيع جاهز. قيّم {name} لتساعد غيرك." },
   },
-  offerAccepted: {
-    title: { en: "Your offer was accepted", ar: "تم قبول عرضك" },
-    body: { en: "{title} for {amount} each. We're completing the payment now.", ar: "{title} بسعر {amount} للقطعة. نكمل عملية الدفع الآن." },
+  cancelled: {
+    title: { en: "Deal cancelled: {title}", ar: "أُلغيت الصفقة: {title}" },
+    body: { en: "{name} cancelled. {reason}", ar: "ألغى {name} الصفقة. {reason}" },
   },
-  offerAcceptedPay: {
-    title: { en: "Your offer was accepted: pay to confirm", ar: "تم قبول عرضك: ادفع لتأكيده" },
-    body: {
-      en: "{title} for {amount} each. It's held for you for {hours} hours; pay before then to get it.",
-      ar: "{title} بسعر {amount} للقطعة. محجوز لك {hours} ساعة؛ ادفع قبل انتهائها لتحصل عليه.",
-    },
+  reviewed: {
+    title: { en: "{name} rated you {rating} of 5", ar: "قيّمك {name} {rating} من 5" },
+    body: { en: "For {title}.", ar: "على {title}." },
   },
-  offerPaymentLapsed: {
-    title: { en: "Offer not paid in time", ar: "لم يُدفع العرض في الوقت المحدد" },
-    body: { en: "The hold on {title} ended without payment, so it's back on sale. Nothing was charged.", ar: "انتهى حجز {title} دون دفع، فعاد للبيع. لم يُخصم أي مبلغ." },
+  searchMatch: {
+    title: { en: "New match: {title}", ar: "جديد يطابق بحثك: {title}" },
+    body: { en: "{amount} in {city}. From your saved search “{label}”.", ar: "{amount} في {city}. من بحثك المحفوظ «{label}»." },
   },
-  offerAutoAccepted: {
-    title: { en: "Sold automatically", ar: "تم البيع تلقائياً" },
-    body: { en: "Your rule accepted an offer of {amount} each for {title}.", ar: "قبلت قاعدتك عرضاً بسعر {amount} للقطعة لـ {title}." },
+  priceDrop: {
+    title: { en: "Price drop: {title}", ar: "انخفض السعر: {title}" },
+    body: { en: "Now {amount}, was {was}.", ar: "الآن {amount} بدلاً من {was}." },
   },
-  offerMatch: {
-    title: { en: "A buyer offered {amount}", ar: "عرض مشترٍ {amount}" },
-    body: { en: "New offer for {title}. Review it to sell now.", ar: "عرض جديد على {title}. راجعه للبيع الآن." },
+  expiring: {
+    title: { en: "{title} expires in {days} days", ar: "ينتهي إعلان {title} خلال {days} أيام" },
+    body: { en: "Renew it for free to keep it up.", ar: "جدّده مجاناً ليبقى معروضاً." },
   },
-  offerFailed: {
-    title: { en: "Offer payment failed", ar: "فشل دفع العرض" },
-    body: { en: "The seller accepted, but the payment couldn't be completed. Nothing was charged.", ar: "قبل البائع العرض لكن تعذّر إكمال الدفع. لم يُخصم أي مبلغ." },
-  },
-  refunded: {
-    title: { en: "Refund issued", ar: "تم إصدار استرداد" },
-    body: { en: "{amount} is on its way back to you.", ar: "مبلغ {amount} في طريقه إليك." },
+  expired: {
+    title: { en: "{title} has expired", ar: "انتهى إعلان {title}" },
+    body: { en: "Still selling? Renew it for free in one tap.", ar: "ما زلت تبيع؟ جدّده مجاناً بلمسة واحدة." },
   },
   listingRemoved: {
     title: { en: "Listing removed", ar: "تمت إزالة الإعلان" },
     body: { en: "{title} was removed by a moderator: {note}", ar: "أزال أحد المشرفين {title}: {note}" },
   },
   issueOpened: {
-    title: { en: "Buyer reported a problem: {title}", ar: "أبلغ المشتري عن مشكلة: {title}" },
-    body: { en: "Request #{ref}. Reply in the request; the payout waits until it's settled.", ar: "الطلب رقم {ref}. رد في الطلب؛ يُؤجَّل التحويل حتى تُحل المشكلة." },
+    title: { en: "A problem was reported on your deal: {title}", ar: "أُبلغ عن مشكلة في صفقتك: {title}" },
+    body: { en: "Request #{ref}. Reply in the request so our team hears both sides.", ar: "الطلب رقم {ref}. رد في الطلب ليسمع فريقنا الطرفين." },
   },
   supportReply: {
     title: { en: "New reply on request #{ref}", ar: "رد جديد على الطلب رقم {ref}" },
@@ -82,25 +91,6 @@ export const NOTIFY = {
   supportResolved: {
     title: { en: "Request #{ref} is resolved", ar: "تم حل الطلب رقم {ref}" },
     body: { en: "{note}", ar: "{note}" },
-  },
-  trackingAdded: {
-    title: { en: "Tracking for {title}", ar: "تتبّع شحنة {title}" },
-    body: { en: "{carrier}: {number}. Open the order to follow it.", ar: "{carrier}: {number}. افتح الطلب لتتبّعه." },
-  },
-  confirmReminder: {
-    title: { en: "Got your order? Confirm it", ar: "استلمت طلبك؟ أكّد الاستلام" },
-    body: {
-      en: "{title} completes automatically in {days} days. Report a problem before then if something is wrong.",
-      ar: "سيكتمل {title} تلقائياً بعد {days} أيام. أبلغ عن أي مشكلة قبل ذلك.",
-    },
-  },
-  orderAutoCompleted: {
-    title: { en: "Order completed", ar: "اكتمل الطلب" },
-    body: { en: "{title} completed automatically. Thanks for buying on Walashy.", ar: "اكتمل {title} تلقائياً. شكراً لشرائك عبر Walashy." },
-  },
-  orderCancelledLate: {
-    title: { en: "Order cancelled: not sent in time", ar: "أُلغي الطلب: لم يُرسل في الوقت المحدد" },
-    body: { en: "The buyer cancelled {title} because it wasn't sent in time, and was refunded.", ar: "ألغى المشتري {title} لأنه لم يُرسل في الوقت المحدد، وتم رد المبلغ له." },
   },
   aiDone: {
     title: { en: "Your draft is ready to check", ar: "مسودتك جاهزة للمراجعة" },
@@ -113,13 +103,6 @@ export const NOTIFY = {
   securityPhoneChanged: {
     title: { en: "Your mobile number was changed", ar: "تم تغيير رقم الجوال" },
     body: { en: "If this wasn't you, contact support right away.", ar: "إذا لم تقم بذلك فتواصل مع الدعم فوراً." },
-  },
-  securityPayoutChanged: {
-    title: { en: "Your payout account was changed", ar: "تم تغيير حساب التحويل" },
-    body: {
-      en: "Payouts wait 72 hours after a change. If this wasn't you, contact support right away.",
-      ar: "تنتظر التحويلات ٧٢ ساعة بعد أي تغيير. إذا لم تقم بذلك فتواصل مع الدعم فوراً.",
-    },
   },
 } satisfies Record<string, Record<string, Template>>;
 
@@ -135,7 +118,7 @@ const fill = (s: string, vars: Vars, locale: Locale, where: "app" | "text") =>
   }).trim();
 
 // Only events a person must act on soon also go out by SMS; everything else stays in-app.
-const SMS_TYPES = new Set(["order.paid", "offer.auto_accepted", "offer.accepted"]);
+const SMS_TYPES = new Set(["deal.reserved", "deal.seller_confirmed"]);
 
 /** Inserts a notification in the recipient's language (resolved in the database). */
 export async function notify(
@@ -203,17 +186,6 @@ const AR: Record<string, string> = {
   "Use a name of 2 to 40 characters.": "استخدم اسماً من 2 إلى 40 حرفاً.",
   "Leave contact details out of your name. Buyers and sellers talk in Walashy chat.": "لا تضع بيانات تواصل في اسمك. يتواصل البائعون والمشترون عبر محادثة Walashy.",
   "Choose your city from the list.": "اختر مدينتك من القائمة.",
-  "Enter the recipient's first and last name.": "أدخل الاسم الأول واسم العائلة للمستلم.",
-  "Enter the district (neighbourhood).": "أدخل اسم الحي.",
-  "Enter the street name.": "أدخل اسم الشارع.",
-  "The building number has 4 digits. It's on the blue plate on the building.": "رقم المبنى من 4 أرقام، وتجده على اللوحة الزرقاء على المبنى.",
-  "The postal code has 5 digits.": "الرمز البريدي من 5 أرقام.",
-  "The additional number has 4 digits.": "الرقم الإضافي من 4 أرقام.",
-  "The short address is 4 letters and 4 numbers, like RRRD2929.": "العنوان المختصر 4 أحرف و4 أرقام، مثل RRRD2929.",
-  "Leave phone numbers and e-mail addresses out of the address.": "لا تضع أرقام جوال أو بريداً إلكترونياً في العنوان.",
-  "Enter the account holder's full name, as the bank has it.": "أدخل الاسم الكامل لصاحب الحساب كما هو مسجّل في البنك.",
-  "A Saudi IBAN starts with SA and has 24 characters.": "يبدأ الآيبان السعودي بـ SA ويتكوّن من 24 خانة.",
-  "This IBAN doesn't add up. Check each digit against your bank app.": "هذا الآيبان غير صحيح. طابِق كل رقم مع تطبيق بنكك.",
   "This e-mail is already linked to another Walashy account.": "هذا البريد مرتبط بحساب آخر في Walashy.",
   "This e-mail is already on your account.": "هذا البريد مضاف إلى حسابك مسبقاً.",
   "This number is already linked to another Walashy account.": "هذا الرقم مرتبط بحساب آخر في Walashy.",
@@ -235,8 +207,6 @@ const AR: Record<string, string> = {
   "Confirm the preview to publish.": "أكّد المعاينة للنشر.",
   "A few things are needed before publishing.": "بقيت أشياء قليلة قبل النشر.",
   "Only drafts can be deleted. Pause the listing instead.": "يمكن حذف المسودات فقط. أوقف الإعلان مؤقتاً بدلاً من ذلك.",
-  "Set a minimum amount you'll receive per unit, and confirm the rule.": "حدّد أقل مبلغ تستلمه عن كل قطعة، وأكّد القاعدة.",
-  "Confirm the rule to turn on automatic acceptance.": "أكّد القاعدة لتفعيل القبول التلقائي.",
   "Unknown photo step.": "خطوة صورة غير معروفة.",
   "A listing can have up to 20 photos.": "يمكن إضافة 20 صورة كحد أقصى للإعلان.",
   "Too many uploads. Try again in a while.": "رفعت ملفات كثيرة. حاول بعد قليل.",
@@ -269,64 +239,55 @@ const AR: Record<string, string> = {
   "Already removed.": "تمت الإزالة مسبقاً.",
   "Only removed listings can be restored.": "يمكن استعادة الإعلانات المُزالة فقط.",
   "This report is already resolved.": "تمت معالجة هذا البلاغ مسبقاً.",
-  "Only captured payments can be refunded.": "يمكن استرداد المدفوعات المُحصّلة فقط.",
-  "Only available in the sandbox.": "متاح في وضع الاختبار فقط.",
-  "Only captured payments can be disputed.": "يمكن الاعتراض على المدفوعات المُحصّلة فقط.",
-  "Offer not found.": "العرض غير موجود.",
-  "This offer is no longer available. It may have expired, been withdrawn or been accepted by someone else.":
-    "هذا العرض لم يعد متاحاً. ربما انتهت صلاحيته أو سُحب أو قبله بائع آخر.",
-  "A better offer just arrived. Review it before selling.": "وصل للتو عرض أفضل. راجعه قبل البيع.",
-  "The offer changed. Review it again before selling.": "تغيّر العرض. راجعه مرة أخرى قبل البيع.",
-  "Not enough stock left for this offer.": "لا توجد كمية كافية لهذا العرض.",
-  "The buyer's payment authorization is no longer valid.": "لم يعد تفويض الدفع الخاص بالمشتري صالحاً.",
-  "Each listing can appear only once in the cart.": "يمكن إضافة كل إعلان مرة واحدة فقط إلى السلة.",
-  "All items must be in the same currency.": "يجب أن تكون كل القطع بالعملة نفسها.",
-  "Missing Idempotency-Key header.": "طلب الدفع غير مكتمل. حدّث الصفحة وحاول مجدداً.",
-  "Add a delivery address.": "أضف عنوان التوصيل.",
-  "This checkout key was already used for a different cart.": "تغيّرت السلة. حدّث الصفحة وحاول مجدداً.",
-  "This checkout is still being prepared. Try again in a moment.": "ما زلنا نجهّز طلبك. حاول بعد لحظة.",
-  "Too many checkout attempts. Try again later.": "محاولات دفع كثيرة. حاول لاحقاً.",
-  "Some items can't be bought as requested.": "لا يمكن شراء بعض القطع كما طلبت.",
-  "Payments are unavailable right now. Nothing was charged; try again shortly.": "الدفع غير متاح حالياً. لم يُخصم أي مبلغ؛ حاول بعد قليل.",
-  "Add the city where you can pick up.": "أضف المدينة التي يمكنك الاستلام منها.",
-  "Too many offers in a short time. Try again later.": "قدّمت عروضاً كثيرة في وقت قصير. حاول لاحقاً.",
-  "You can't make an offer on your own listing.": "لا يمكنك تقديم عرض على إعلانك.",
   "Product not found.": "المنتج غير موجود.",
-  "Payments are unavailable right now. Your offer wasn't placed.": "الدفع غير متاح حالياً. لم يُقدَّم عرضك.",
-  "Add a mobile number for the payment page, then try again.": "أضف رقم جوال لصفحة الدفع ثم حاول مرة أخرى.",
   "Signing in with a phone number isn't available right now. Use your e-mail instead.": "تسجيل الدخول برقم الجوال غير متاح حالياً. استخدم بريدك الإلكتروني.",
-  "The payment page is being prepared. Try again in a moment.": "نجهّز صفحة الدفع. حاول بعد لحظات.",
-  "This order can't be paid anymore.": "لم يعد بالإمكان دفع هذا الطلب.",
   "This picture is too narrow for a banner. Use one at least 800 pixels wide (1600×500 is ideal).": "الصورة ضيقة على البانر. استخدم صورة لا يقل عرضها عن ٨٠٠ بكسل (المثالي ١٦٠٠×٥٠٠).",
-  "Refunds are settled by the payment provider automatically.": "تُسوّى المبالغ المستردة تلقائياً عبر مزوّد الدفع.",
-  "This refund is already settled.": "تمت تسوية هذا الاسترداد مسبقاً.",
-  "This seller hasn't added bank details yet. Ask them to add an IBAN in their account.": "لم يُضف هذا البائع بياناته البنكية بعد. اطلب منه إضافة رقم الآيبان في حسابه.",
-  "Payouts are sent by the payment provider automatically.": "تُرسَل المستحقات تلقائياً عبر مزوّد الدفع.",
-  "Only pending payouts for completed orders can be marked paid.": "يمكن تأكيد تحويل المستحقات المعلّقة للطلبات المكتملة فقط.",
-  "This offer can't be withdrawn now.": "لا يمكن سحب هذا العرض الآن.",
-  "Confirm the sale to continue.": "أكّد البيع للمتابعة.",
-  "Only paid orders can be marked as sent or ready.": "يمكن تحديد الطلبات المدفوعة فقط كمُرسلة أو جاهزة.",
-  "This order can't be confirmed now.": "لا يمكن تأكيد هذا الطلب الآن.",
-  "You can review items from completed orders only.": "يمكنك تقييم القطع من الطلبات المكتملة فقط.",
-  "You've already reviewed this item.": "قيّمت هذه القطعة من قبل.",
-  "Choose what the offer is for.": "اختر المنتج الذي تقدّم عليه العرض.",
+  // Deals, direct contact, seller tools
+  "There aren't enough left for this deal. Ask the buyer to take fewer, or update your stock.": "لم تعد الكمية كافية لهذه الصفقة. اطلب من المشتري كمية أقل، أو حدّث المخزون.",
+  "You've contacted many sellers today. Use chat, or try again tomorrow.": "تواصلت مع بائعين كثيرين اليوم. استخدم المحادثة، أو حاول غداً.",
+  "You're sending prices too quickly. Wait a moment.": "ترسل الأسعار بسرعة كبيرة. انتظر لحظة.",
+  "Prices can't be changed at this stage of the deal.": "لا يمكن تغيير السعر في هذه المرحلة من الصفقة.",
+  "The seller doesn't have that many.": "لا يملك البائع هذه الكمية.",
+  "This price is no longer open.": "هذا السعر لم يعد مطروحاً.",
+  "Leave phone numbers out of the meeting place. Share contact details from the deal instead.": "لا تضع أرقام جوال في مكان اللقاء. شارك رقمك من زر المشاركة في الصفقة.",
+  "Choose a time in the future.": "اختر وقتاً في المستقبل.",
+  "This deal is closed.": "هذه الصفقة مغلقة.",
+  "Only the seller can reserve it.": "الحجز للبائع فقط.",
+  "This deal can't be reserved now.": "لا يمكن حجز هذه الصفقة الآن.",
+  "Confirm the handover to continue.": "أكّد التسليم للمتابعة.",
+  "You've already confirmed this deal, or it's closed.": "أكّدت هذه الصفقة من قبل، أو أنها مغلقة.",
+  "The buyer ticks the checks at the handover.": "المشتري هو من يؤشر على قائمة الفحص عند الاستلام.",
+  "Add a mobile number in your account first.": "أضف رقم جوال في حسابك أولاً.",
+  "You can review once both of you have confirmed the deal.": "يمكنك التقييم بعد أن يؤكد الطرفان الصفقة.",
+  "You've already reviewed this deal.": "قيّمت هذه الصفقة من قبل.",
+  "The bill of sale is ready once both of you confirm the handover.": "يجهز عقد البيع بعد أن يؤكد الطرفان التسليم.",
+  "Add the mobile number buyers should use.": "أضف رقم الجوال الذي سيتواصل عليه المشترون.",
+  "Only live listings can be moved to the top.": "يمكن رفع الإعلانات المعروضة فقط.",
+  "You can move a listing to the top once a day.": "يمكنك رفع الإعلان مرة واحدة في اليوم.",
+  "That's more than you have left.": "هذا أكثر من الكمية المتبقية لديك.",
+  "Too many requests. Try again later.": "طلبات كثيرة. حاول لاحقاً.",
+  "Search for something first, then save it.": "ابحث عن شيء أولاً، ثم احفظ البحث.",
+  "You can keep up to 20 saved searches. Delete one first.": "يمكنك حفظ ٢٠ بحثاً كحد أقصى. احذف واحداً أولاً.",
+  "This seller prefers chat over WhatsApp.": "يفضّل هذا البائع المحادثة بدلاً من واتساب.",
+  "This seller prefers chat over calls.": "يفضّل هذا البائع المحادثة بدلاً من الاتصال.",
+  "Only the person who proposed a price can withdraw it.": "لا يسحب السعر إلا من اقترحه.",
+  "The other person answers your proposal.": "الطرف الآخر هو من يرد على اقتراحك.",
+  "The seller confirmed the handover. If something is wrong, report it to us.": "أكّد البائع التسليم. إن كان هناك خطأ، أبلغنا.",
+  "This deal is already closed.": "هذه الصفقة مغلقة بالفعل.",
+  // Support, warranty, IMEI, shop details, privacy and security
+  "Finish or cancel your reserved deals before deleting your account.": "أكمل صفقاتك المحجوزة أو ألغها قبل حذف حسابك.",
+  "This deal can't have a problem reported now. Contact support instead.": "لا يمكن الإبلاغ عن مشكلة في هذه الصفقة الآن. تواصل مع الدعم.",
+  "There's already an open request for this deal.": "يوجد طلب مفتوح لهذه الصفقة بالفعل.",
   "Describe the problem in a sentence or two.": "صِف المشكلة في جملة أو جملتين.",
   "That warranty has already ended.": "انتهى هذا الضمان بالفعل.",
   "You can download your data 5 times a day. Try again tomorrow.": "يمكنك تنزيل بياناتك ٥ مرات يومياً. حاول غداً.",
   "Type DELETE to confirm.": "اكتب DELETE للتأكيد.",
   "Staff accounts are closed by an admin.": "حسابات الموظفين يغلقها المشرف العام.",
-  "Finish your open orders and payouts before deleting your account.": "أكمل طلباتك وتحويلاتك المفتوحة قبل حذف حسابك.",
-  "Check the tracking number: letters and digits only.": "تحقّق من رقم التتبّع: حروف وأرقام فقط.",
-  "Tracking can be added only to delivery orders that haven't completed.": "يمكن إضافة التتبّع لطلبات التوصيل غير المكتملة فقط.",
   "This IMEI isn't valid. Dial *#06# on the phone to see it: 15 digits.": "رقم IMEI غير صحيح. اطلب ‎*#06#‎ في الجوال لعرضه: ١٥ رقماً.",
   "Another seller has listed a phone with this IMEI. If it's yours, contact support.": "يوجد جوال بنفس رقم IMEI معروض من بائع آخر. إذا كان جوالك فتواصل مع الدعم.",
   "A commercial registration number is 10 digits.": "رقم السجل التجاري ١٠ أرقام.",
   "A VAT number is 15 digits, starting and ending with 3.": "الرقم الضريبي ١٥ رقماً يبدأ وينتهي بالرقم ٣.",
-  "This order can't be cancelled now. If it hasn't arrived, report a problem instead.": "لا يمكن إلغاء هذا الطلب الآن. إذا لم يصل فأبلغ عن مشكلة.",
   "Too many requests today. Reply in one you already opened.": "طلبات كثيرة اليوم. رد في طلب فتحته من قبل.",
-  "This order can't have a problem reported now. Contact support instead.": "لا يمكن الإبلاغ عن مشكلة في هذا الطلب الآن. تواصل مع الدعم.",
-  "This order has already been sent.": "تم إرسال هذا الطلب بالفعل.",
-  "There's already an open request for this order.": "يوجد طلب مفتوح لهذا الطلب بالفعل.",
   "This request is closed. Open a new one if you still need help.": "هذا الطلب مغلق. افتح طلباً جديداً إذا كنت ما زلت تحتاج المساعدة.",
   "Staff can't add photos to a request.": "لا يمكن للموظفين إضافة صور إلى الطلب.",
   "A request can have up to 6 photos.": "يمكن إرفاق ٦ صور كحد أقصى بالطلب.",
@@ -335,11 +296,6 @@ const AR: Record<string, string> = {
   "For your security, confirm it's you with a code first.": "لحماية حسابك، أكّد هويتك برمز أولاً.",
   "Add an e-mail address to your account first.": "أضف بريداً إلكترونياً إلى حسابك أولاً.",
   "That code isn't right. Check it and try again.": "الرمز غير صحيح. تحقّق منه وحاول مرة أخرى.",
-  "You have too many offers waiting for a seller. Withdraw one or wait until one is accepted or expires.":
-    "لديك عروض كثيرة بانتظار البائعين. اسحب أحدها أو انتظر حتى يُقبل أحدها أو تنتهي مدته.",
-  "An offer you won wasn't paid in time, so you can't make new offers for a few days. You can still buy at the listed price.":
-    "لم تدفع قيمة عرض قُبل لك في الوقت المحدد، لذا لا يمكنك تقديم عروض جديدة لبضعة أيام. يمكنك الشراء بالسعر المعروض.",
-  "Payouts to a new bank account wait 72 hours after the change.": "التحويل إلى حساب بنكي جديد ينتظر ٧٢ ساعة بعد التغيير.",
 };
 
 const AR_PATTERNS: [RegExp, (m: RegExpMatchArray) => string][] = [

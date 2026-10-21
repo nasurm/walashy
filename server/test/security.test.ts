@@ -6,7 +6,6 @@ import { ORIGIN, anon, getApp, login, ownerQuery, reauth, staff } from "./helper
 
 // Fixes from the October 2026 security review.
 
-const VALID_IBAN = "SA03 8000 0000 6080 1016 7519";
 const randEmail = () => `s${randomInt(0, 1e9)}@example.com`;
 
 async function emailSession(email: string) {
@@ -19,27 +18,25 @@ async function emailSession(email: string) {
 }
 
 describe("sensitive account changes", () => {
-  it("needs a fresh code before the payout account changes, tells the owner, and starts a payout hold", async () => {
+  it("needs a fresh code before changing the number buyers are sent to, and the re-check is short-lived", async () => {
     const c = await login();
-    const body = { holderName: "Sara Alqahtani", iban: VALID_IBAN, confirm: true };
-    const blocked = await c.req("PUT", "/api/me/payout", body);
+    const body = { whatsapp: true, calls: true, phone: "0551112233" };
+    // Turning contact on with the verified sign-in number needs nothing more.
+    expect((await c.req("PUT", "/api/me/contact-prefs", { whatsapp: true, calls: false })).status).toBe(200);
+    const blocked = await c.req("PUT", "/api/me/contact-prefs", body);
     expect(blocked.status).toBe(403);
     expect(blocked.json.error.code).toBe("reauth_required");
 
     await reauth(c.req);
-    const ok = await c.req("PUT", "/api/me/payout", body);
-    expect(ok.status).toBe(200);
-    expect(ok.json.holdHours).toBe(72);
-    const [u] = await ownerQuery("SELECT payout_changed_at FROM users WHERE id = $1", [c.id]);
-    expect(u.payout_changed_at).not.toBeNull();
-    const notes = (await c.req("GET", "/api/notifications")).json.notifications;
-    expect(notes.some((n: { type: string }) => n.type === "security.payout")).toBe(true);
+    expect((await c.req("PUT", "/api/me/contact-prefs", body)).status).toBe(200);
+    const [u] = await ownerQuery("SELECT contact_phone_last4 FROM users WHERE id = $1", [c.id]);
+    expect(u.contact_phone_last4).toBe("2233");
 
     // The re-check belongs to that session, and only lasts a few minutes.
     const other = await login(c.phone);
-    expect((await other.req("PUT", "/api/me/payout", body)).status).toBe(403);
+    expect((await other.req("PUT", "/api/me/contact-prefs", body)).status).toBe(403);
     await ownerQuery("UPDATE sessions SET reauth_at = now() - interval '1 hour' WHERE user_id = $1", [c.id]);
-    expect((await c.req("PUT", "/api/me/payout", body)).status).toBe(403);
+    expect((await c.req("PUT", "/api/me/contact-prefs", body)).status).toBe(403);
   });
 
   it("accepts a re-check code only from the account it was sent for", async () => {

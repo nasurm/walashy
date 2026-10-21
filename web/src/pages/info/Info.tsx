@@ -3,12 +3,12 @@ import { useI18n } from "../../lib/i18n";
 import type { MessageKey } from "../../lib/messages";
 import { PageHeader } from "../../ui/kit";
 import { AskSupport, WhatsAppSupport } from "../Support";
-import { ABOUT, COMPANY, FAQ, PRIVACY, RETURNS, TERMS, type Bi, type InfoPage } from "./content";
+import { ABOUT, COMPANY, FAQ, PRIVACY, SAFETY, TERMS, type Bi, type InfoPage } from "./content";
 
 /** The information pages, in the order the footer and the account page list them. */
 export const INFO_LINKS: { to: string; key: MessageKey }[] = [
   { to: "/help", key: "info.help" },
-  { to: "/returns", key: "info.returns" },
+  { to: "/safety", key: "info.safety" },
   { to: "/about", key: "info.about" },
   { to: "/contact", key: "info.contact" },
   { to: "/terms", key: "info.terms" },
@@ -42,7 +42,7 @@ function Article({ page, dated }: { page: InfoPage; dated?: boolean }) {
 export const AboutPage = () => <Article page={ABOUT} />;
 export const TermsPage = () => <Article page={TERMS} dated />;
 export const PrivacyPage = () => <Article page={PRIVACY} dated />;
-export const ReturnsPage = () => <Article page={RETURNS} dated />;
+export const SafetyPage = () => <Article page={SAFETY} />;
 
 export function HelpPage() {
   const { t } = useI18n();
@@ -88,7 +88,7 @@ export function ContactPage() {
       </div>
       <WhatsAppSupport />
       <AskSupport />
-      <p className="small muted">{t("info.orderTip")}</p>
+      <p className="small muted">{t("info.dealTip")}</p>
       {(COMPANY.commercialRegistration || COMPANY.vatNumber || address) && (
         <div className="card stack small">
           {COMPANY.commercialRegistration && <div>{t("info.cr")}: <span dir="ltr">{COMPANY.commercialRegistration}</span></div>}

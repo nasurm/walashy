@@ -13,6 +13,7 @@ export type Me = {
   totpEnabled: boolean;
   sellerStatus: string;
   unreadNotifications: number;
+  unreadDeals: number;
   locale: "en" | "ar";
   memberSince: string;
 };

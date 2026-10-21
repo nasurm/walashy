@@ -1,23 +1,6 @@
 import { randomInt } from "node:crypto";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { SplLookup } from "../src/adapters/address/index.js";
-import { checkSaudiIban } from "../src/lib/iban.js";
 import { anon, login, ownerQuery, reauth } from "./helpers.js";
-
-const VALID_IBAN = "SA03 8000 0000 6080 1016 7519"; // Al Rajhi (80), the bank's published example
-const address = {
-  recipient: "Sara Alqahtani",
-  city: "الرياض",
-  district: "Al Olaya",
-  street: "Olaya Street",
-  buildingNo: "٢٩٢٩", // Arabic-Indic digits are accepted
-  postalCode: "12211",
-  additionalNo: "7788",
-  shortCode: "rrrd2929",
-  notes: "Gate 2",
-};
 
 describe("profile", () => {
   it("keeps contact details out of the public name and stores the city canonically", async () => {
@@ -31,34 +14,28 @@ describe("profile", () => {
     expect(me.city).toBe("Riyadh");
   });
 
-  it("saves a National Address, normalised, encrypted and private to the owner", async () => {
-    const c = await login(undefined, { locale: "ar" }); // signed-in errors follow the account's language
-    const bad = await c.req("PUT", "/api/me/address", { ...address, buildingNo: "29" });
-    expect(bad.status).toBe(400);
-    expect(bad.json.error.message).toContain("4 أرقام");
-    const ok = await c.req("PUT", "/api/me/address", address);
-    expect(ok.status).toBe(200);
-    expect(ok.json.address).toMatchObject({ city: "Riyadh", buildingNo: "2929", shortCode: "RRRD2929" });
-    expect((await c.req("GET", "/api/me/profile")).json.address.street).toBe("Olaya Street");
-    const [row] = await ownerQuery("SELECT address_enc FROM users WHERE id = $1", [c.id]);
-    expect(row.address_enc).not.toContain("Olaya");
-    expect((await anon()("GET", "/api/me/profile")).status).toBe(401);
-    await c.req("DELETE", "/api/me/address");
-    expect((await c.req("GET", "/api/me/profile")).json.address).toBeNull();
-  });
-
-  it("accepts only a valid Saudi IBAN and never returns it in full", async () => {
-    expect(checkSaudiIban(VALID_IBAN).ok).toBe(true);
+  it("lets a seller take WhatsApp and calls on their verified number, or a typed one", async () => {
     const c = await login();
-    await reauth(c.req);
-    const typo = VALID_IBAN.replace("7519", "7591");
-    expect((await c.req("PUT", "/api/me/payout", { holderName: "Sara Alqahtani", iban: typo, confirm: true })).json.error.message).toMatch(/doesn't add up/);
-    expect((await c.req("PUT", "/api/me/payout", { holderName: "Sara", iban: VALID_IBAN, confirm: true })).status).toBe(400);
-    const ok = await c.req("PUT", "/api/me/payout", { holderName: "Sara Alqahtani", iban: VALID_IBAN.toLowerCase(), confirm: true });
-    expect(ok.status).toBe(200);
-    const p = (await c.req("GET", "/api/me/profile")).json.payout;
-    expect(p).toEqual({ holderName: "Sara Alqahtani", bankCode: "80", ibanLast4: "7519" });
-    expect(JSON.stringify(p)).not.toContain("608010");
+    expect((await anon()("GET", "/api/me/profile")).status).toBe(401);
+    expect((await c.req("GET", "/api/me/profile")).json.contact).toEqual({ whatsapp: false, calls: false, number: `•••• ${c.phone.slice(-4)}`, numberVerified: true });
+    const on = await c.req("PUT", "/api/me/contact-prefs", { whatsapp: true, calls: false });
+    expect(on.json.contact).toMatchObject({ whatsapp: true, calls: false, numberVerified: true });
+
+    // An e-mail-only account must give a number first; it's then shown as unverified.
+    const call = anon();
+    const email = `w${randomInt(0, 1e9)}@example.com`;
+    const s = await call("POST", "/api/auth/email/send", { email });
+    const v = await call("POST", "/api/auth/email/verify", { challengeId: s.json.challengeId, email, code: s.json.devCode });
+    const cookie = String(v.headers["set-cookie"]).split(";")[0]!;
+    const req = ((m: string, p: string, b?: unknown) => call(m, p, b, { cookie })) as Parameters<typeof reauth>[0];
+    expect((await req("PUT", "/api/me/contact-prefs", { whatsapp: true, calls: true })).status).toBe(400);
+    // Setting the number buyers are sent to needs a fresh code first, so a stolen session can't divert buyers.
+    expect((await req("PUT", "/api/me/contact-prefs", { whatsapp: true, calls: true, phone: "0551234567" })).json.error.code).toBe("reauth_required");
+    await reauth(req);
+    const typed = await req("PUT", "/api/me/contact-prefs", { whatsapp: true, calls: true, phone: "0551234567" });
+    expect(typed.json.contact).toEqual({ whatsapp: true, calls: true, number: "•••• 4567", numberVerified: false });
+    const [row] = await ownerQuery("SELECT contact_phone_enc FROM users WHERE email_hash IS NOT NULL AND contact_phone_last4 = '4567' ORDER BY created_at DESC LIMIT 1");
+    expect(row.contact_phone_enc).not.toContain("551234567");
   });
 
   it("adds a verified e-mail to a phone account, and won't take one owned by someone else", async () => {
@@ -105,50 +82,5 @@ describe("profile", () => {
     const ok = await call("POST", "/api/me/contact/phone/verify", { challengeId: sent.json.challengeId, phone, code: sent.json.devCode }, { cookie });
     expect(ok.status).toBe(200);
     expect((await call("GET", "/api/me", undefined, { cookie })).json.user.phone).toBe(`•••• ${phone.slice(-4)}`);
-  });
-});
-
-describe("National Address lookup", () => {
-  it("asks SPL for the short address with the key in a header and maps the reply", async () => {
-    const seen: { url?: string; key?: string } = {};
-    const server = createServer((req, res) => {
-      seen.url = req.url;
-      seen.key = String(req.headers.api_key);
-      const known = req.url?.includes("shortaddress=RRRD2929");
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        Addresses: known
-          ? [{ BuildingNumber: "2929", Street: "طريق الملك فهد", District: "العليا", City: "الرياض", PostCode: "12211", AdditionalNumber: "7788" }]
-          : [],
-      }));
-    });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-    const { port } = server.address() as AddressInfo;
-    try {
-      const spl = new SplLookup(`http://127.0.0.1:${port}/NationalAddress/`, "test-key");
-      const r = await spl.lookup("RRRD2929", "ar");
-      expect(seen.url).toMatch(/^\/NationalAddress\/NationalAddressByShortAddress\/NationalAddressByShortAddress\?shortaddress=RRRD2929&language=A&format=json$/);
-      expect(seen.key).toBe("test-key");
-      expect(r).toEqual({ found: true, address: { shortCode: "RRRD2929", city: "Riyadh", district: "العليا", street: "طريق الملك فهد", buildingNo: "2929", postalCode: "12211", additionalNo: "7788" } });
-      expect(await spl.lookup("ABCD1234", "en")).toEqual({ found: false, reason: "not_found" });
-    } finally {
-      server.close();
-    }
-  });
-
-  it("validates the code and falls back to manual entry when lookup isn't configured", async () => {
-    const c = await login();
-    expect((await c.req("GET", "/api/address/lookup?code=RRR29")).status).toBe(400);
-    expect((await c.req("GET", "/api/address/lookup?code=rrrd٢٩٢٩")).json).toEqual({ found: false, reason: "unavailable" });
-    expect((await anon()("GET", "/api/address/lookup?code=RRRD2929")).status).toBe(401);
-  });
-
-  it("keeps a smaller town from the National Address, but not a typed one", async () => {
-    const c = await login();
-    const town = { ...address, city: "الدرعية" };
-    expect((await c.req("PUT", "/api/me/address", { ...town, shortCode: null })).status).toBe(400);
-    const ok = await c.req("PUT", "/api/me/address", town);
-    expect(ok.status).toBe(200);
-    expect(ok.json.address.city).toBe("الدرعية");
   });
 });

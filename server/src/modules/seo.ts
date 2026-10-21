@@ -8,26 +8,26 @@ import path from "node:path";
 import { config } from "../config.js";
 import { cached } from "../lib/cache.js";
 import { ANON, many, one, tx } from "../lib/db.js";
-import { listingDetail } from "./catalog.js";
+import { publicListing } from "./catalog.js";
 
 type Meta = { title: string; description: string; image?: string; type?: string; jsonLd?: unknown[]; noindex?: boolean };
 
 const SITE = "Walashy";
 const DEFAULT: Meta = {
   title: "Walashy · سوق الجوالات المستعملة والجديدة في السعودية",
-  description: "بيع وشراء الجوالات المستعملة والجديدة في السعودية: حالة مصنّفة، أسعار واضحة، ودفع محمي عبر Walashy.",
+  description: "بيع وشراء الجوالات المستعملة والجديدة في السعودية: حالة مصنّفة، دليل أسعار عادل، وتواصل مباشر مع البائع بدون عمولة.",
   image: "/promo/walashy-poster.jpg",
 };
 const PAGES: Record<string, Meta> = {
-  "/help": { title: "المساعدة · Walashy", description: "إجابات عن الشراء والبيع والدفع والتوصيل في Walashy." },
-  "/about": { title: "عن Walashy", description: "Walashy سوق سعودي للجوالات الجديدة والمستعملة بدفع محمي." },
-  "/contact": { title: "تواصل معنا · Walashy", description: "تواصل مع فريق Walashy بخصوص الطلبات والإعلانات والمدفوعات." },
+  "/help": { title: "المساعدة · Walashy", description: "إجابات عن الشراء والبيع والتواصل والصفقات في Walashy." },
+  "/about": { title: "عن Walashy", description: "Walashy سوق سعودي مجاني للجوالات الجديدة والمستعملة: تواصل مباشر وصفقات موثّقة." },
+  "/contact": { title: "تواصل معنا · Walashy", description: "تواصل مع فريق Walashy بخصوص الصفقات والإعلانات والحسابات." },
   "/terms": { title: "الشروط والأحكام · Walashy", description: "شروط استخدام Walashy للبائعين والمشترين." },
   "/privacy": { title: "سياسة الخصوصية · Walashy", description: "كيف يجمع Walashy بياناتك ويستخدمها ويحميها." },
-  "/returns": { title: "الإرجاع والاسترداد · Walashy", description: "متى وكيف تسترد مبلغك عند الشراء عبر Walashy." },
+  "/safety": { title: "الشراء والبيع بأمان · Walashy", description: "كيف تقابل البائع وتفحص الجوال وتدفع بأمان، وماذا تفعل إذا حدثت مشكلة." },
 };
 // Personal or transactional pages stay out of search results.
-const PRIVATE = /^\/(admin|account|orders|inbox|sell|cart|checkout|offers|offer|favorites|notifications|support|signin)(\/|$)/;
+const PRIVATE = /^\/(admin|account|orders|inbox|sell|cart|checkout|offers|offer|favorites|saved|notifications|support|signin|r)(\/|$)/;
 
 const CONDITION_SCHEMA: Record<string, string> = {
   new: "https://schema.org/NewCondition",
@@ -54,13 +54,13 @@ async function metaFor(pathname: string): Promise<Meta> {
   if (PAGES[pathname]) return { ...DEFAULT, ...PAGES[pathname] };
   const listing = pathname.match(/^\/l\/([0-9a-f-]{36})$/)?.[1];
   if (listing) {
-    const l = await cached(`listing:${listing}`, 15_000, () => listingDetail(listing));
+    const l = await publicListing(listing);
     if (!l) return { ...DEFAULT, noindex: true };
     const price = `${sar(l.priceCents)} ${l.currency}`;
     const url = abs(`/l/${l.id}`);
     return {
       title: `${l.title} · ${price} · ${SITE}`,
-      description: `${l.title} بحالة ${CONDITION_AR[l.condition] ?? l.condition} بسعر ${price} في ${l.city}. دفع محمي عبر Walashy${l.savingsPct ? `، أقل من سعره جديداً بـ ${l.savingsPct}٪` : ""}.`,
+      description: `${l.title} بحالة ${CONDITION_AR[l.condition] ?? l.condition} بسعر ${price} في ${l.city}. تواصل مباشر مع البائع وبدون عمولة${l.savingsPct ? `، أقل من سعره جديداً بـ ${l.savingsPct}٪` : ""}.`,
       image: l.photos[0]?.url,
       type: "product",
       jsonLd: [
@@ -148,7 +148,7 @@ export async function seoRoutes(app: FastifyInstance) {
     return [
       "User-agent: *",
       "Allow: /",
-      ...["/admin", "/api/", "/account", "/orders", "/inbox", "/sell", "/cart", "/checkout", "/offers", "/favorites", "/notifications", "/support", "/signin", "/sandbox/"].map((p) => `Disallow: ${p}`),
+      ...["/admin", "/api/", "/account", "/inbox", "/sell", "/saved", "/favorites", "/notifications", "/support", "/signin", "/r/"].map((p) => `Disallow: ${p}`),
       "",
       `Sitemap: ${origin()}/sitemap.xml`,
       "",

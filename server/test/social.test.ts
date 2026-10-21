@@ -67,7 +67,7 @@ describe("search", () => {
 
   it("keeps private endpoints out of shared caches", async () => {
     const u = await login();
-    const r = await u.req("GET", "/api/orders");
+    const r = await u.req("GET", "/api/conversations");
     expect(r.headers["cache-control"]).toBe("private, no-store");
   });
 });

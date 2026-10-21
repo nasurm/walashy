@@ -6,9 +6,9 @@ import type { MessageKey } from "../lib/messages";
 import { cityName } from "../lib/saudi";
 import { useSession } from "../lib/session";
 import { useAsync } from "../lib/useAsync";
-import { IconAlert, IconCamera, IconCheck, IconScan, IconStore, IconTruck, IconX } from "../ui/icons";
+import { IconAlert, IconCamera, IconCheck, IconScan, IconShield, IconTruck, IconX } from "../ui/icons";
 import { DeviceStep, findModel, norm, storageGb, storageLabel, useDeviceLibrary } from "./SellDevice";
-import { AsyncButton, ErrorState, Grade, Field, Loading, MoneyInput, Notice, PageHeader, QtyStepper, SpecList, Switch, useToast } from "../ui/kit";
+import { AsyncButton, ErrorState, Grade, Field, Loading, MoneyInput, Notice, PageHeader, PriceGuideBar, QtyStepper, Switch, useToast, type PriceGuide } from "../ui/kit";
 
 type SpecEntry = { value: string; source: "ai" | "seller"; confidence?: "high" | "medium" | "low"; confirmed: boolean; note?: string };
 type Photo = { id: string; view: string; isBlurry: boolean; url: string; thumbUrl: string };
@@ -25,6 +25,8 @@ type Draft = {
   accessories: string[];
   description: string;
   priceCents: number | null;
+  negotiable: boolean;
+  priceGuide: PriceGuide | null;
   currency: string;
   quantityTotal: number;
   city: string;
@@ -37,7 +39,6 @@ type Draft = {
   missingViews: { view: string }[];
   questions: { field: string; reason: "missing" | "uncertain" }[];
   ai: { status: string; error: string | null; redactions: number; notes: string[] } | null;
-  fees: { percent_bps: number; fixed_cents: number };
   readyProblems: Problem[];
   imeiLast4?: string | null;
   warranty?: { type: "manufacturer" | "seller"; until: string | null; months: number | null } | null;
@@ -57,19 +58,21 @@ export function SellFlow() {
   if (!sLoading && !me) return <Navigate to={`/signin?next=/sell/${id}`} replace />;
   if (loading && !data) return <Loading />;
   if (error || !data) return <ErrorState error={error} onRetry={reload} />;
-  if (data.status !== "draft" && !params.get("step")) return <Navigate to={`/sell/${id}/offers`} replace />;
+  if (data.status !== "draft" && !params.get("step")) return <Navigate to={`/sell/${id}/manage`} replace />;
 
-  // Phones are picked from the device library first (brand → model → storage → colour); laptops are typed in.
+  // Three steps: what it is, its condition and price, then photos and publish. A screenshot of the About screen
+  // adds a step first; phones are picked from the device library (brand → model → storage → colour) before the
+  // specs, while laptops are typed in.
   const steps = [
     ...(data.mode === "ai" && data.status === "draft" ? (["about"] as const) : []),
     ...(data.category === "phone" && data.status === "draft" ? (["device"] as const) : []),
-    "specs", "condition", "photos", "price", "preview",
+    "specs", "details", "photos",
   ] as const;
   const step = (params.get("step") as (typeof steps)[number]) ?? steps[0];
   const idx = Math.max(0, steps.indexOf(step as never));
   const go = (s: string) => setParams({ step: s });
   const nextStep = () => go(steps[Math.min(idx + 1, steps.length - 1)]);
-  const titles: Record<string, MessageKey> = { about: "wiz.about", device: "wiz.device", specs: "wiz.specs", condition: "wiz.condition", photos: "wiz.photos", price: "wiz.price", preview: "wiz.preview" };
+  const titles: Record<string, MessageKey> = { about: "wiz.about", device: "wiz.device", specs: "wiz.specs", details: "wiz.details", photos: "wiz.photosPublish" };
 
   return (
     <div style={{ maxWidth: 640, margin: "0 auto" }}>
@@ -80,10 +83,8 @@ export function SellFlow() {
       {step === "about" && <AboutStep draft={data} onDone={(d) => { setData(d); nextStep(); }} onSkip={nextStep} />}
       {step === "device" && <DeviceStep draft={data} onSaved={(d) => { setData(d); go("specs"); }} onManual={() => go("specs")} />}
       {step === "specs" && <SpecsStep draft={data} onSaved={(d) => { setData(d); nextStep(); }} onChangeDevice={steps.includes("device" as never) ? () => go("device") : undefined} />}
-      {step === "condition" && <ConditionStep draft={data} onSaved={(d) => { setData(d); nextStep(); }} />}
-      {step === "photos" && <PhotosStep draft={data} reload={reload} onNext={nextStep} />}
-      {step === "price" && <PriceStep draft={data} onSaved={(d) => { setData(d); nextStep(); }} />}
-      {step === "preview" && <PreviewStep draft={data} go={go} />}
+      {step === "details" && <DetailsStep draft={data} onSaved={(d) => { setData(d); nextStep(); }} />}
+      {step === "photos" && <PhotosStep draft={data} reload={reload} go={go} />}
     </div>
   );
 }
@@ -184,7 +185,6 @@ function AboutStep({ draft, onDone, onSkip }: { draft: Draft; onDone: (d: Draft)
 }
 
 // ---------------------------------------------------------------------------
-
 function SpecsStep({ draft, onSaved, onChangeDevice }: { draft: Draft; onSaved: (d: Draft) => void; onChangeDevice?: () => void }) {
   const { t, locale } = useI18n();
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(draft.specs).map(([k, s]) => [k, s.value])));
@@ -350,49 +350,57 @@ function SpecsStep({ draft, onSaved, onChangeDevice }: { draft: Draft; onSaved: 
 }
 
 // ---------------------------------------------------------------------------
-function ConditionStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => void }) {
-  const { t } = useI18n();
+/** Condition and price on one screen, with the market price for this exact phone in this condition. */
+function DetailsStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => void }) {
+  const { t, money, locale } = useI18n();
+  const { me } = useSession();
   const [condition, setCondition] = useState(draft.condition);
   const [defects, setDefects] = useState(draft.defects);
   const [accessories, setAccessories] = useState<string[]>(draft.accessories);
   const [description, setDescription] = useState(draft.description);
+  const [price, setPrice] = useState<number | null>(draft.priceCents);
+  const [negotiable, setNegotiable] = useState(draft.negotiable);
+  const [qty, setQty] = useState(draft.quantityTotal || 1);
+  const [city, setCity] = useState(draft.city || cityName(me?.city, locale));
+  const [delivery, setDelivery] = useState(draft.deliveryAvailable);
+  const [fee, setFee] = useState<number | null>(draft.deliveryFeeCents);
+  const [more, setMore] = useState(!!(draft.description || draft.accessories.length || draft.quantityTotal > 1));
+  const [guide, setGuide] = useState(draft.priceGuide);
   const [warranty, setWarranty] = useState<"none" | "manufacturer" | "seller">(draft.warranty?.type ?? "none");
   const [until, setUntil] = useState(draft.warranty?.until ?? "");
   const [months, setMonths] = useState(String(draft.warranty?.months ?? 3));
   const [error, setError] = useState<string | null>(null);
   const warrantyBody = warranty === "manufacturer" ? { type: warranty, until } : warranty === "seller" ? { type: warranty, months: Number(months) } : { type: "none" };
   const accLabel = (a: string) => t(`acc.${a}` as MessageKey);
+  // The guide depends on the condition: re-read it (by saving the condition) when the seller picks one.
+  const pick = async (c: string) => {
+    setCondition(c);
+    try {
+      setGuide((await api<Draft>(`/api/listings/${draft.id}`, { method: "PATCH", body: { condition: c } })).priceGuide);
+    } catch {
+      /* the guide is a hint; saving happens on continue */
+    }
+  };
   return (
     <div className="stack-lg">
       <div role="radiogroup" aria-label={t("cond.title")} className="stack">
         <h2 className="section-title" style={{ marginTop: 0 }}>{t("cond.title")}</h2>
-        {CONDITIONS.map((c) => (
-          <button key={c} type="button" role="radio" aria-checked={condition === c} className="choice" onClick={() => setCondition(c)} style={{ flexDirection: "row", alignItems: "center", gap: "var(--s3)" }}>
-            <Grade c={c} />
-            <span style={{ display: "grid", gap: 2, color: "inherit" }}>
-              <strong>{t(`cond.${c}`)}</strong>
-              <span>{t(`cond.${c}.hint`)}</span>
-            </span>
-          </button>
-        ))}
-      </div>
-      <Field label={t("cond.defects")} hint={t("cond.defectsHint")} optional>
-        {(id, d) => <textarea id={id} className="input" value={defects} onChange={(e) => setDefects(e.target.value)} aria-describedby={d} maxLength={1000} dir="auto" />}
-      </Field>
-      <div>
-        <div className="label" style={{ marginBottom: 6 }}>{t("cond.accessories")}</div>
-        <div className="chips" style={{ flexWrap: "wrap" }}>
-          {ACCESSORIES.map((a) => {
-            const label = accLabel(a);
-            const on = accessories.includes(label);
-            return (
-              <button key={a} type="button" className="chip" aria-pressed={on} onClick={() => setAccessories((x) => (on ? x.filter((y) => y !== label) : [...x, label]))}>
-                {on && <IconCheck size={14} />} {label}
-              </button>
-            );
-          })}
+        <div className="cond-choices">
+          {CONDITIONS.map((c) => (
+            <button key={c} type="button" role="radio" aria-checked={condition === c} className="choice" onClick={() => pick(c)} style={{ flexDirection: "row", alignItems: "center", gap: "var(--s3)" }}>
+              <Grade c={c} />
+              <span style={{ display: "grid", gap: 2, color: "inherit" }}>
+                <strong>{t(`cond.${c}`)}</strong>
+                <span>{t(`cond.${c}.hint`)}</span>
+              </span>
+            </button>
+          ))}
         </div>
       </div>
+      <Field label={t("cond.defects")} hint={t("cond.defectsHint")} optional>
+        {(id, d) => <textarea id={id} className="input" value={defects} onChange={(e) => setDefects(e.target.value)} aria-describedby={d} maxLength={1000} dir="auto" rows={2} />}
+      </Field>
+
       <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
         <legend className="label" style={{ marginBottom: 6 }}>{t("warranty.title")}</legend>
         {(["none", "manufacturer", "seller"] as const).map((w) => (
@@ -416,18 +424,88 @@ function ConditionStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) =
           </Field>
         )}
       </fieldset>
-      <Field label={t("cond.description")} optional>
-        {(id) => <textarea id={id} className="input" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} dir="auto" />}
+
+      <div className="stack">
+        <Field label={t("price.asking")}>
+          {(id, d) => <MoneyInput id={id} value={price} onChange={setPrice} currency={draft.currency} describedBy={d} />}
+        </Field>
+        {guide && condition ? (
+          <>
+            <PriceGuideBar guide={guide} priceCents={price} currency={draft.currency} label={t("price.guideFor", { c: t(`cond.${condition}` as MessageKey) })} />
+            <div className="row wrap" style={{ gap: 6 }}>
+              <button type="button" className="chip" onClick={() => setPrice(guide.lowCents)}>{t("price.sellFast", { p: money(guide.lowCents, draft.currency) })}</button>
+              <button type="button" className="chip" onClick={() => setPrice(guide.typicalCents)}>{t("price.useTypical", { p: money(guide.typicalCents, draft.currency) })}</button>
+            </div>
+          </>
+        ) : (
+          <span className="tiny muted">{t("price.noGuide")}</span>
+        )}
+        <span className="small"><IconShield size={14} /> {t("price.free")}</span>
+        <div className="toggle-row" style={{ padding: 0 }}>
+          <span>{t("price.negotiable")}</span>
+          <Switch checked={negotiable} onChange={setNegotiable} label={t("price.negotiable")} />
+        </div>
+      </div>
+
+      <Field label={t("price.city")}>
+        {(id) => <input id={id} className="input" value={city} onChange={(e) => setCity(e.target.value)} autoComplete="address-level2" dir="auto" />}
       </Field>
+      <div className="card" style={{ paddingBlock: 4 }}>
+        <div className="toggle-row">
+          <div className="row"><IconTruck /> <div><div>{t("price.delivery")}</div><div className="small muted">{t("price.deliveryHintDirect")}</div></div></div>
+          <Switch checked={delivery} onChange={setDelivery} label={t("price.delivery")} />
+        </div>
+        {delivery && (
+          <div style={{ paddingBottom: "var(--s3)" }}>
+            <Field label={t("price.deliveryFee")}>{(id) => <MoneyInput id={id} value={fee} onChange={setFee} currency={draft.currency} />}</Field>
+          </div>
+        )}
+      </div>
+
+      {!more ? (
+        <button type="button" className="btn ghost" onClick={() => setMore(true)}>{t("details.more")}</button>
+      ) : (
+        <>
+          <div>
+            <div className="label" style={{ marginBottom: 6 }}>{t("cond.accessories")}</div>
+            <div className="chips" style={{ flexWrap: "wrap" }}>
+              {ACCESSORIES.map((a) => {
+                const label = accLabel(a);
+                const on = accessories.includes(label);
+                return (
+                  <button key={a} type="button" className="chip" aria-pressed={on} onClick={() => setAccessories((x) => (on ? x.filter((y) => y !== label) : [...x, label]))}>
+                    {on && <IconCheck size={14} />} {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <Field label={t("cond.description")} optional>
+            {(id) => <textarea id={id} className="input" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} dir="auto" />}
+          </Field>
+          <div className="row between">
+            <span className="label">{t("price.quantity")}</span>
+            <QtyStepper value={qty} max={10_000} onChange={setQty} label={t("price.quantity")} />
+          </div>
+        </>
+      )}
       {error && <Notice kind="bad">{error}</Notice>}
       <div className="sticky-cta">
         <AsyncButton
           className="btn primary block"
-          disabled={!condition || (warranty === "manufacturer" && !until)}
+          disabled={!condition || !price || !city.trim() || (warranty === "manufacturer" && !until)}
           onClick={async () => {
             setError(null);
             try {
-              onSaved(await api<Draft>(`/api/listings/${draft.id}`, { method: "PATCH", body: { condition, defects, accessories, description, warranty: warrantyBody } }));
+              onSaved(
+                await api<Draft>(`/api/listings/${draft.id}`, {
+                  method: "PATCH",
+                  body: {
+                    condition, defects, accessories, description, warranty: warrantyBody, priceCents: price, negotiable, quantity: qty, city: city.trim(),
+                    pickupAvailable: true, deliveryAvailable: delivery, deliveryFeeCents: delivery ? fee ?? 0 : 0,
+                  },
+                }),
+              );
             } catch (e) {
               setError((e as ApiError).message);
             }
@@ -441,17 +519,43 @@ function ConditionStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) =
 }
 
 // ---------------------------------------------------------------------------
-function PhotosStep({ draft, reload, onNext }: { draft: Draft; reload: () => Promise<void>; onNext: () => void }) {
+function PhotosStep({ draft, reload, go }: { draft: Draft; reload: () => Promise<void>; go: (s: string) => void }) {
   const { t } = useI18n();
+  const nav = useNavigate();
+  const toast = useToast();
+  const [agreed, setAgreed] = useState(false);
+  const [published, setPublished] = useState(false);
+  const isDraft = draft.status === "draft";
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blurry, setBlurry] = useState<Photo | null>(null);
   const [extraView, setExtraView] = useState<string | null>(null);
   const missing = draft.missingViews;
+  const have = new Set(draft.photos.map((p) => p.view));
+  // Required views first; then the suggested ones, which the seller can skip.
+  const suggested = draft.photoSteps.filter((s) => s.view !== "damage" && !have.has(s.view) && !missing.some((m) => m.view === s.view));
   const current = extraView ?? missing[0]?.view ?? null;
-  const required = draft.photoSteps.filter((s) => s.view !== "damage" || missing.some((m) => m.view === "damage") || draft.photos.some((p) => p.view === "damage"));
+  const required = draft.photoSteps.filter((s) => missing.some((m) => m.view === s.view) || (have.has(s.view) && !suggested.some((x) => x.view === s.view)));
   const done = required.filter((s) => !missing.some((m) => m.view === s.view)).length;
+  const otherProblems = draft.readyProblems.filter((p) => p.code !== "photo_missing");
+  const problemText = (p: Problem) => {
+    const f = p.field ? t(`spec.${p.field}` as MessageKey) : "";
+    const v = p.view ? t(`view.${p.view}` as MessageKey) : (p.value ?? "");
+    return t(`ready.${p.code}` as MessageKey, { f: f.toLowerCase(), v });
+  };
+  const stepFor = (p: Problem) => (p.code.startsWith("spec") ? "specs" : "details");
+
+  if (published)
+    return (
+      <div className="state">
+        <IconCheck size={40} />
+        <h2>{t("preview.published")}</h2>
+        <p>{t("preview.publishedBody")}</p>
+        <Link className="btn primary" to={`/l/${draft.id}`}>{t("preview.view")}</Link>
+        <Link className="btn" to={`/sell/${draft.id}/manage`}>{t("listing.manage")}</Link>
+      </div>
+    );
 
   const onFile = async (f: File | undefined) => {
     if (!f || !current) return;
@@ -526,203 +630,69 @@ function PhotosStep({ draft, reload, onNext }: { draft: Draft; reload: () => Pro
           ))}
         </div>
       )}
-      {!current && (
+      {!current && suggested.length > 0 && (
+        <div className="stack">
+          <span className="small muted">{t("photos.suggested")}</span>
+          <div className="chips" style={{ flexWrap: "wrap" }}>
+            {suggested.map((s) => (
+              <button key={s.view} type="button" className="chip" onClick={() => { setExtraView(s.view); setTimeout(() => fileRef.current?.click(), 0); }}>
+                <IconCamera size={14} /> {t(`view.${s.view}` as MessageKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {!current && !suggested.length && (
         <button className="btn ghost" onClick={() => { setExtraView("other"); setTimeout(() => fileRef.current?.click(), 0); }}>
           {t("photos.addMore")}
         </button>
       )}
-      <div className="sticky-cta">
-        <button className="btn primary block" disabled={missing.length > 0} onClick={onNext}>
-          {missing.length ? t("photos.next", { v: t(`view.${missing[0].view}` as MessageKey) }) : t("common.continue")}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-type PriceHint = { newPriceCents: number | null; listings: { count: number; minCents: number; medianCents: number; maxCents: number } | null };
-
-function PriceStep({ draft, onSaved }: { draft: Draft; onSaved: (d: Draft) => void }) {
-  const { t, money, locale } = useI18n();
-  const { me } = useSession();
-  const [price, setPrice] = useState<number | null>(draft.priceCents);
-  const [qty, setQty] = useState(draft.quantityTotal || 1);
-  const [city, setCity] = useState(draft.city || cityName(me?.city, locale));
-  const [pickup, setPickup] = useState(draft.pickupAvailable);
-  const [delivery, setDelivery] = useState(draft.deliveryAvailable);
-  const [fee, setFee] = useState<number | null>(draft.deliveryFeeCents);
-  const [days, setDays] = useState(draft.deliveryDays);
-  const [error, setError] = useState<string | null>(null);
-  const feeCents = price ? Math.round((price * draft.fees.percent_bps) / 10_000) + draft.fees.fixed_cents : 0;
-  // What this phone sells for: new in KSA, and what others ask for the same model and storage.
-  const gb = storageGb(draft.specs.storage?.value);
-  const hint = useAsync(
-    () =>
-      draft.specs.brand?.value && draft.specs.model?.value && gb
-        ? api<PriceHint>(`/api/catalog/price-hint?${new URLSearchParams({ category: draft.category, brand: draft.specs.brand.value, model: draft.specs.model.value, storage: String(gb) })}`)
-        : Promise.resolve(null),
-    [draft.id],
-  ).data;
-  const [suggested, setSuggested] = useState(false);
-  useEffect(() => {
-    if (draft.priceCents == null && hint?.listings) {
-      setPrice((p) => p ?? hint.listings!.medianCents);
-      setSuggested(true);
-    }
-  }, [hint, draft.priceCents]);
-  return (
-    <div className="stack-lg">
-      {hint && (hint.newPriceCents || hint.listings) && (
-        <div className="card price-hint" aria-live="polite">
-          {hint.newPriceCents && <div className="row between"><span className="muted">{t("price.hintNew")}</span><strong>{money(hint.newPriceCents, draft.currency)}</strong></div>}
-          {hint.listings ? (
-            <div className="row between">
-              <span className="muted">{t("price.hintMarket", { n: hint.listings.count })}</span>
-              <strong style={{ whiteSpace: "nowrap" }}><bdi>{hint.listings.count > 1 ? `${money(hint.listings.minCents, draft.currency)} – ${money(hint.listings.maxCents, draft.currency)}` : money(hint.listings.medianCents, draft.currency)}</bdi></strong>
-            </div>
-          ) : (
-            <div className="small muted">{t("price.hintNone")}</div>
-          )}
-          {suggested && <div className="small" style={{ marginTop: "var(--s2)" }}>{t("price.hintSuggested")}</div>}
-        </div>
+      {isDraft && !missing.length && (
+        otherProblems.length > 0 ? (
+          <section className="card stack">
+            <strong>{t("preview.missing")}</strong>
+            {otherProblems.map((p, i) => (
+              <button key={i} className="btn sm ghost" style={{ justifyContent: "flex-start", color: "var(--ink)" }} onClick={() => go(stepFor(p))}>
+                <IconAlert size={16} /> {problemText(p)}
+              </button>
+            ))}
+          </section>
+        ) : (
+          <label className="row card" style={{ alignItems: "flex-start", cursor: "pointer" }}>
+            <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} style={{ width: 22, height: 22, marginTop: 2 }} />
+            <span>{t("preview.confirm")}</span>
+          </label>
+        )
       )}
-      <Field label={t("price.asking")} hint={price ? t("price.youGet", { net: money(price - feeCents, draft.currency), fee: money(feeCents, draft.currency) }) : undefined}>
-        {(id, d) => <MoneyInput id={id} value={price} onChange={(v) => { setPrice(v); setSuggested(false); }} currency={draft.currency} describedBy={d} />}
-      </Field>
-      <div className="row between">
-        <span className="label">{t("price.quantity")}</span>
-        <QtyStepper value={qty} max={10_000} onChange={setQty} label={t("price.quantity")} />
-      </div>
-      <Field label={t("price.city")}>
-        {(id) => <input id={id} className="input" value={city} onChange={(e) => setCity(e.target.value)} autoComplete="address-level2" dir="auto" />}
-      </Field>
-      <div>
-        <div className="label" style={{ marginBottom: 6 }}>{t("price.handover")}</div>
-        <div className="card" style={{ paddingBlock: 4 }}>
-          <div className="toggle-row">
-            <div className="row"><IconStore /> <div><div>{t("price.pickup")}</div><div className="small muted">{t("price.pickupHint")}</div></div></div>
-            <Switch checked={pickup} onChange={setPickup} label={t("price.pickup")} />
-          </div>
-          <hr className="divider" style={{ margin: 0 }} />
-          <div className="toggle-row">
-            <div className="row"><IconTruck /> <div><div>{t("price.delivery")}</div><div className="small muted">{t("price.deliveryHint")}</div></div></div>
-            <Switch checked={delivery} onChange={setDelivery} label={t("price.delivery")} />
-          </div>
-        </div>
-      </div>
-      {delivery && (
-        <div className="row wrap" style={{ alignItems: "flex-start" }}>
-          <div className="grow" style={{ minWidth: 180 }}>
-            <Field label={t("price.deliveryFee")}>{(id) => <MoneyInput id={id} value={fee} onChange={setFee} currency={draft.currency} />}</Field>
-          </div>
-          <div style={{ minWidth: 140 }}>
-            <Field label={t("price.deliveryDays")}>{(id) => <input id={id} className="input num" inputMode="numeric" value={days} onChange={(e) => setDays(Math.max(0, Math.min(60, Number(e.target.value) || 0)))} dir="ltr" />}</Field>
-          </div>
-        </div>
-      )}
-      {error && <Notice kind="bad">{error}</Notice>}
-      <div className="sticky-cta">
-        <AsyncButton
-          className="btn primary block"
-          disabled={!price || !city.trim() || (!pickup && !delivery)}
-          onClick={async () => {
-            setError(null);
-            try {
-              onSaved(
-                await api<Draft>(`/api/listings/${draft.id}`, {
-                  method: "PATCH",
-                  body: { priceCents: price, quantity: qty, city: city.trim(), pickupAvailable: pickup, deliveryAvailable: delivery, deliveryFeeCents: delivery ? fee ?? 0 : 0, deliveryDays: days },
-                }),
-              );
-            } catch (e) {
-              setError((e as ApiError).message);
-            }
-          }}
-        >
-          {t("common.continue")}
-        </AsyncButton>
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-function PreviewStep({ draft, go }: { draft: Draft; go: (s: string) => void }) {
-  const { t, money } = useI18n();
-  const nav = useNavigate();
-  const toast = useToast();
-  const [agreed, setAgreed] = useState(false);
-  const [published, setPublished] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const specs = Object.entries(draft.specs).map(([key, s]) => ({ key, label: key, value: s.value, fromAboutScreen: s.source === "ai" }));
-  const problemText = (p: Problem) => {
-    const f = p.field ? t(`spec.${p.field}` as MessageKey) : "";
-    const v = p.view ? t(`view.${p.view}` as MessageKey) : (p.value ?? "");
-    return t(`ready.${p.code}` as MessageKey, { f: f.toLowerCase(), v });
-  };
-  const stepFor = (p: Problem) => (p.code.startsWith("spec") ? "specs" : p.code === "condition_missing" ? "condition" : p.code === "photo_missing" ? "photos" : "price");
-
-  if (published)
-    return (
-      <div className="state">
-        <IconCheck size={40} />
-        <h2>{t("preview.published")}</h2>
-        <p>{t("preview.publishedBody")}</p>
-        <Link className="btn primary" to={`/l/${draft.id}`}>{t("preview.view")}</Link>
-        <Link className="btn ghost" to="/sell">{t("sell.title")}</Link>
-      </div>
-    );
-
-  return (
-    <div className="stack-lg">
-      {draft.photos.length > 0 && (
-        <div className="thumbs">{draft.photos.map((p) => <img key={p.id} src={p.thumbUrl} alt={t(`view.${p.view}` as MessageKey)} />)}</div>
-      )}
-      <div>
-        <div className="price-xl">{money(draft.priceCents, draft.currency)}</div>
-        <div style={{ fontWeight: 650, marginTop: 6 }} dir="auto">{draft.title}</div>
-        <div className="small muted">
-          {draft.condition && t(`cond.${draft.condition}` as MessageKey)} · {t("common.available", { n: draft.quantityTotal })} · <span dir="auto">{draft.city}</span>
-        </div>
-      </div>
-      <SpecList specs={specs} aiAssisted={draft.mode === "ai"} />
-      {draft.readyProblems.length > 0 ? (
-        <section className="card stack">
-          <strong>{t("preview.missing")}</strong>
-          {draft.readyProblems.map((p, i) => (
-            <button key={i} className="btn sm ghost" style={{ justifyContent: "flex-start", color: "var(--ink)" }} onClick={() => go(stepFor(p))}>
-              <IconAlert size={16} /> {problemText(p)}
-            </button>
-          ))}
-        </section>
-      ) : (
-        <label className="row card" style={{ alignItems: "flex-start", cursor: "pointer" }}>
-          <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} style={{ width: 22, height: 22, marginTop: 2 }} />
-          <span>{t("preview.confirm")}</span>
-        </label>
-      )}
-      {error && <Notice kind="bad">{error}</Notice>}
       <div className="sticky-cta stack">
-        <AsyncButton
-          className="btn primary block"
-          disabled={!agreed || draft.readyProblems.length > 0}
-          busyLabel={t("preview.publishing")}
-          onClick={async () => {
-            setError(null);
-            try {
-              await api(`/api/listings/${draft.id}/publish`, { body: { confirm: true } });
-              setPublished(true);
-              toast(t("preview.published"));
-            } catch (e) {
-              setError((e as ApiError).message);
-            }
-          }}
-        >
-          {t("preview.publish")}
-        </AsyncButton>
-        <button className="btn ghost block" onClick={() => nav("/sell")}>{t("preview.saveDraft")}</button>
+        {isDraft ? (
+          missing.length ? (
+            <button className="btn primary block" disabled>{t("photos.next", { v: t(`view.${missing[0].view}` as MessageKey) })}</button>
+          ) : (
+            <AsyncButton
+              className="btn primary block"
+              disabled={!agreed || otherProblems.length > 0}
+              busyLabel={t("preview.publishing")}
+              onClick={async () => {
+                setError(null);
+                try {
+                  await api(`/api/listings/${draft.id}/publish`, { body: { confirm: true } });
+                  setPublished(true);
+                  toast(t("preview.published"));
+                } catch (e) {
+                  setError((e as ApiError).message);
+                }
+              }}
+            >
+              {t("preview.publish")}
+            </AsyncButton>
+          )
+        ) : (
+          <button className="btn primary block" onClick={() => nav(`/sell/${draft.id}/manage`)}>{t("common.done")}</button>
+        )}
+        {isDraft && <button className="btn ghost block" onClick={() => nav("/sell")}>{t("preview.saveDraft")}</button>}
       </div>
     </div>
   );
 }
+
