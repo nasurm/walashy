@@ -9,6 +9,7 @@ without sharing phone numbers, make offers, and pay through the platform.
 - Architecture and plan: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Operations, backups and recovery: [docs/RUNBOOK.md](docs/RUNBOOK.md)
 - Screenshots (Arabic and English, phone and desktop): [docs/screenshots/](docs/screenshots/)
+- Device library (models, the maker's colours, new prices in Saudi Arabia, real product photos): [device-library/README.md](device-library/README.md)
 - Installed design skills and their provenance: [.claude/skills/SOURCES.md](.claude/skills/SOURCES.md)
 
 ## What is real and what is simulated
@@ -138,7 +139,21 @@ These need a decision from you. Until then live payments stay off.
 4. **Hosting.** A cloud host in or near KSA with managed Postgres and object storage, and a
    review of personal-data rules (PDPL) for where data is stored.
 5. **Production mode.** Set `NODE_ENV=production` with real secrets; the app refuses to start
-   with development secrets or on-screen OTP.
+   with development secrets, on-screen OTP, test payments, or the development database passwords.
+
+### Rotating the database passwords
+
+The development passwords (`walashy_dev_owner`, `walashy_dev_app`) are in this repository, so
+production refuses them. The database keeps whatever passwords it was created with, so change them
+in Postgres first, then in `.env`:
+
+```sh
+OWNER=$(openssl rand -hex 24); APP=$(openssl rand -hex 24)
+docker compose exec db psql -U walashy -d walashy \
+  -c "ALTER ROLE walashy PASSWORD '$OWNER'" -c "ALTER ROLE walashy_app PASSWORD '$APP'"
+printf 'POSTGRES_PASSWORD=%s\nAPP_DB_PASSWORD=%s\n' "$OWNER" "$APP" >> .env
+npm run up:public   # restarts the API and worker with the new passwords
+```
 
 ## Known limitations
 

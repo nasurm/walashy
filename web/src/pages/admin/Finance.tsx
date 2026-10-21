@@ -9,7 +9,7 @@ import { useAdminCounts } from "./nav";
 
 type Provider = { name: string; sandbox: boolean; features: { hold: boolean; apiRefunds: boolean; apiPayouts: boolean } };
 type FinanceData = { provider?: Provider; payments: any[]; events: any[]; refunds: any[]; disputes: any[]; payouts: any[] };
-type Bank = { holderName: string; iban: string; bankCode: string; amountCents: number; currency: string };
+type Bank = { holderName: string; iban: string; bankCode: string; amountCents: number; currency: string; ibanChangedAt: string | null; holdUntil: string | null };
 const TABS = ["payments", "refunds", "disputes", "payouts", "webhooks"] as const;
 
 export function Finance() {
@@ -150,10 +150,12 @@ export function Finance() {
       <Drawer open={!!bank} title={ta("bankDetails")} onClose={() => setBank(null)}>
         {bank && (
           <div className="stack">
+            {bank.holdUntil && <Notice kind="warn">{ta("ibanHold", { when: when(bank.holdUntil) })}</Notice>}
             <Facts items={[
               [ta("holderName"), <span dir="auto">{bank.holderName}</span>],
               ["IBAN", <code className="ltr" style={{ userSelect: "all" }}>{bank.iban}</code>],
               [ta("amount"), money(bank.amountCents, bank.currency)],
+              [ta("ibanChanged"), when(bank.ibanChangedAt)],
             ]} />
             <p className="small muted">{ta("bankHint")}</p>
           </div>

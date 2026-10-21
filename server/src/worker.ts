@@ -11,8 +11,9 @@ import { enqueue, type JobType } from "./lib/jobs.js";
 import { log } from "./lib/logger.js";
 import { getFees } from "./lib/money.js";
 import { runExtraction } from "./modules/ai-pipeline.js";
-import { BEST_ORDER, ELIGIBLE, acceptOffer, applyPaymentEvent, cancelCheckout, expireUnpaidOfferOrder, quoteOffer } from "./modules/commerce.js";
+import { BEST_ORDER, ELIGIBLE, NOT_LAPSED_BUYER, acceptOffer, applyPaymentEvent, cancelCheckout, expireUnpaidOfferOrder, quoteOffer } from "./modules/commerce.js";
 import { completeOrder } from "./modules/market.js";
+import { PAYOUT_CHANGE_HOLD_HOURS } from "./modules/profile.js";
 
 const WORKER_ID = `${hostname()}:${process.pid}`;
 const CONCURRENCY = 2;
@@ -42,7 +43,8 @@ export const handlers: Record<JobType, Handler> = {
     );
     for (const l of listings) {
       const best = await tx(SYSTEM, async (db) => {
-        const o = await one(db, `SELECT o.* FROM offers o, listings l WHERE l.id = $1 AND ${ELIGIBLE} ORDER BY ${BEST_ORDER} LIMIT 1`, [l.id]);
+        // Auto-accept skips buyers who recently let an accepted offer lapse unpaid (see NOT_LAPSED_BUYER).
+        const o = await one(db, `SELECT o.* FROM offers o, listings l WHERE l.id = $1 AND ${ELIGIBLE} AND ${NOT_LAPSED_BUYER} ORDER BY ${BEST_ORDER} LIMIT 1`, [l.id]);
         return o ? { offer: o, quote: quoteOffer(o, l, await getFees(db)) } : null;
       });
       if (!best) continue;
@@ -115,9 +117,12 @@ export const handlers: Record<JobType, Handler> = {
         db,
         `UPDATE payouts SET status = 'in_transit', updated_at = now()
          WHERE id IN (SELECT po.id FROM payouts po JOIN orders o ON o.id = po.order_id
+                      JOIN users u ON u.id = po.seller_id
                       WHERE po.status = 'pending' AND po.available_at <= now() AND o.status = 'completed'
+                        AND (u.payout_changed_at IS NULL OR u.payout_changed_at < now() - make_interval(hours => $1))
                       ORDER BY po.available_at LIMIT 50 FOR UPDATE OF po SKIP LOCKED)
          RETURNING id, seller_id, amount_cents, currency`,
+        [PAYOUT_CHANGE_HOLD_HOURS],
       ),
     );
     for (const po of due) {
@@ -136,12 +141,45 @@ export const handlers: Record<JobType, Handler> = {
       await db.query("DELETE FROM otp_challenges WHERE created_at < now() - interval '2 days'");
       await db.query("DELETE FROM sessions WHERE expires_at < now() - interval '7 days' OR revoked_at < now() - interval '7 days'");
       await db.query("DELETE FROM jobs WHERE status = 'done' AND finished_at < now() - interval '7 days'");
-      // Buyer protection window: orders sent 14+ days ago without a complaint complete automatically.
-      const stale = await many(db, "SELECT * FROM orders WHERE status IN ('shipped', 'ready_for_pickup') AND shipped_at < now() - interval '14 days' LIMIT 100");
-      for (const o of stale) await completeOrder(db, o);
     });
+    await autoCompleteOrders();
   },
 };
+
+/**
+ * Buyer protection window: an order sent ORDER_AUTO_COMPLETE_DAYS ago completes on its own (and the seller's payout is
+ * scheduled), unless the buyer reported a problem that is still open. The buyer gets a reminder two days before.
+ */
+export async function autoCompleteOrders() {
+  const days = config.ORDER_AUTO_COMPLETE_DAYS;
+  const noOpenIssue = "NOT EXISTS (SELECT 1 FROM support_tickets st WHERE st.order_id = o.id AND st.status = 'open')";
+  const title = "(SELECT i.title FROM order_items i WHERE i.order_id = o.id LIMIT 1) AS title";
+  await tx(SYSTEM, async (db) => {
+    const remind = await many(
+      db,
+      `SELECT o.*, ${title} FROM orders o WHERE o.status IN ('shipped', 'ready_for_pickup') AND o.confirm_reminded_at IS NULL
+         AND o.shipped_at < now() - make_interval(days => $1) AND ${noOpenIssue} LIMIT 200`,
+      [days - 2],
+    );
+    for (const o of remind) {
+      await db.query("UPDATE orders SET confirm_reminded_at = now() WHERE id = $1", [o.id]);
+      await notify(db, o.buyer_id, "order.confirm_reminder", NOTIFY.confirmReminder, { title: o.title, days: 2 }, `/orders/${o.id}`);
+    }
+    const due = await many(
+      db,
+      `SELECT o.*, ${title} FROM orders o WHERE o.status IN ('shipped', 'ready_for_pickup')
+         AND o.shipped_at < now() - make_interval(days => $1) AND ${noOpenIssue} LIMIT 100 FOR UPDATE OF o SKIP LOCKED`,
+      [days],
+    );
+    for (const o of due) {
+      await completeOrder(db, o);
+      await notify(db, o.buyer_id, "order.auto_completed", NOTIFY.orderAutoCompleted, { title: o.title }, `/orders/${o.id}`);
+      await db.query("INSERT INTO audit_log (actor_type, action, target_type, target_id, details) VALUES ('system', 'order.auto_completed', 'order', $1, $2)", [
+        o.id, { afterDays: days },
+      ]);
+    }
+  });
+}
 
 const PERIODIC: { type: JobType; everySec: number }[] = [
   { type: "payments.reconcile", everySec: 60 },

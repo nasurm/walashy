@@ -76,6 +76,20 @@ export const ELIGIBLE = `
     OR (o.delivery_mode IN ('pickup', 'either') AND l.pickup_available AND (o.city = '' OR lower(o.city) = lower(l.city)))
   )`;
 
+/**
+ * Pay-later offers (no card hold) cost nothing to place, so buyers who let an accepted one lapse unpaid are kept out
+ * for a while: their offers aren't auto-accepted and they can't make new ones (see POST /api/offers).
+ */
+export const LAPSE_BLOCK_DAYS = 7;
+export const NOT_LAPSED_BUYER = `NOT EXISTS (
+  SELECT 1 FROM offers lo WHERE lo.buyer_id = o.buyer_id AND lo.status = 'expired' AND lo.accepted_listing_id IS NOT NULL
+    AND lo.updated_at > now() - interval '${LAPSE_BLOCK_DAYS} days')`;
+
+/** After a buyer lets an accepted pay-later offer lapse, their other unpaid offers are withdrawn too. */
+async function withdrawUnpaidOffers(db: Db, buyerId: string) {
+  await db.query("UPDATE offers SET status = 'cancelled', updated_at = now() WHERE buyer_id = $1 AND status = 'active' AND payment_id IS NULL", [buyerId]);
+}
+
 /** Highest unit price first; equal prices go to the earliest authorized offer. */
 export const BEST_ORDER = "o.unit_price_cents DESC, o.authorized_at ASC, o.id ASC";
 
@@ -129,7 +143,8 @@ export async function eligibleOffers(db: Db, listingId: string, limit = 20) {
 /**
  * Accepts an offer for a listing. Called for "Sell now" (after the seller confirmed this exact
  * offer and price) and by the worker for a seller-enabled auto-accept rule. Locks the listing and
- * the offer, re-checks eligibility, and refuses if a better offer exists than the one confirmed.
+ * the offer and re-checks eligibility. A seller may pick any eligible offer (an unpaid high offer must not
+ * block the real ones); the automatic rule only ever takes the best offer from a buyer in good standing.
  * Payment capture happens after commit (never while holding row locks).
  */
 export async function acceptOffer(p: {
@@ -148,9 +163,15 @@ export async function acceptOffer(p: {
     if (!o) throw notFound("Offer not found.");
     const ok = await one(db, `SELECT 1 FROM offers o, listings l WHERE o.id = $1 AND l.id = $2 AND ${ELIGIBLE}`, [p.offerId, p.listingId]);
     if (!ok) throw conflict("This offer is no longer available. It may have expired, been withdrawn or been accepted by someone else.");
-    const best = await one(db, `SELECT o.id, o.unit_price_cents FROM offers o, listings l WHERE l.id = $1 AND ${ELIGIBLE} ORDER BY ${BEST_ORDER} LIMIT 1`, [p.listingId]);
-    if (best.id !== o.id)
-      throw new AppError(409, "better_offer", "A better offer just arrived. Review it before selling.", { bestOfferId: best.id, bestUnitPriceCents: best.unit_price_cents });
+    if (p.by === "auto_rule") {
+      const best = await one(
+        db,
+        `SELECT o.id, o.unit_price_cents FROM offers o, listings l WHERE l.id = $1 AND ${ELIGIBLE} AND ${NOT_LAPSED_BUYER} ORDER BY ${BEST_ORDER} LIMIT 1`,
+        [p.listingId],
+      );
+      if (best?.id !== o.id)
+        throw new AppError(409, "better_offer", "A better offer just arrived. Review it before selling.", { bestOfferId: best?.id, bestUnitPriceCents: best?.unit_price_cents });
+    }
     if (p.expectedUnitPriceCents !== undefined && p.expectedUnitPriceCents !== o.unit_price_cents)
       throw conflict("The offer changed. Review it again before selling.");
 
@@ -300,6 +321,7 @@ async function handleEvent(db: Db, e: ProviderEvent, provider: string, followUps
           // Pay-after-acceptance: the buyer's time ran out and we closed the payment page.
           await releaseOrder(db, order.id, "offer_payment_lapsed");
           await db.query("UPDATE offers SET status = 'expired', updated_at = now() WHERE id = $1", [o.id]);
+          await withdrawUnpaidOffers(db, o.buyer_id);
           const item = await one(db, "SELECT title FROM order_items WHERE order_id = $1", [order.id]);
           await notify(db, o.buyer_id, "offer.lapsed", NOTIFY.offerPaymentLapsed, { title: item.title }, `/orders/${order.id}`);
         } else if (order) {
@@ -493,6 +515,7 @@ export async function expireUnpaidOfferOrder(orderId: string) {
     if (!(await releaseOrder(db, orderId, "offer_payment_lapsed"))) return;
     await db.query("UPDATE payments SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'created'", [o.payment_id]);
     await db.query("UPDATE offers SET status = 'expired', updated_at = now() WHERE id = $1 AND status = 'accepted'", [o.offer_id]);
+    await withdrawUnpaidOffers(db, o.buyer_id);
     const item = await one(db, "SELECT title FROM order_items WHERE order_id = $1", [orderId]);
     await notify(db, o.buyer_id, "offer.lapsed", NOTIFY.offerPaymentLapsed, { title: item.title }, `/orders/${orderId}`);
   });

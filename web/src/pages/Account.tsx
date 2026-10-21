@@ -2,12 +2,13 @@ import { useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError } from "../lib/api";
 import { suggestEmails } from "../lib/emailDomains";
+import { INFO_LINKS } from "./info/Info";
 import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
 import { SA_BANKS, SA_CITIES, checkIban, citiesFor, cityName, formatAddress, formatIban, onlyDigits, westernDigits, type Address } from "../lib/saudi";
 import { useSession } from "../lib/session";
 import { useAsync } from "../lib/useAsync";
-import { IconBank, IconBell, IconCheck, IconGlobe, IconHeart, IconHome, IconMail, IconNext, IconPhone, IconPin, IconPlus, IconShield, IconTag, IconUser, IconVerified } from "../ui/icons";
+import { IconBank, IconBell, IconChat, IconCheck, IconGlobe, IconHeart, IconHome, IconMail, IconNext, IconPhone, IconPin, IconPlus, IconShield, IconTag, IconUser, IconVerified } from "../ui/icons";
 import { AsyncButton, Empty, ErrorState, Field, Loading, Notice, PageHeader, useToast } from "../ui/kit";
 
 type Tab = "profile" | "address" | "payout" | "settings";
@@ -201,13 +202,118 @@ function PayoutTab({ payout, editing, setEditing, reload }: { payout: Profile["p
           <button className="btn sm" style={{ marginTop: "var(--s3)" }} onClick={() => setEditing(true)}><IconPlus size={16} /> {t("profile.addPayout")}</button>
         </div>
       )}
-      <div className="card row between" style={{ marginTop: "var(--s3)" }}>
-        <div className="row"><IconShield /> {me.sellerStatus === "verified" ? t("account.verified") : me.sellerStatus === "pending" ? t("account.verifyPending") : t("account.verify")}</div>
-        {(me.sellerStatus === "unverified" || me.sellerStatus === "rejected") && (
-          <AsyncButton className="btn sm" onClick={async () => { await api("/api/me/request-seller-verification", { body: {} }); await refresh(); }}>{t("common.continue")}</AsyncButton>
-        )}
-      </div>
+      {me.sellerStatus === "unverified" || me.sellerStatus === "rejected" ? (
+        <VerifyRequest onDone={refresh} />
+      ) : (
+        <div className="card row" style={{ marginTop: "var(--s3)" }}>
+          <IconShield /> {me.sellerStatus === "verified" ? t("account.verified") : t("account.verifyPending")}
+        </div>
+      )}
     </>
+  );
+}
+
+/** Asking to be verified; shops add their commercial registration and VAT number for staff to check. */
+function VerifyRequest({ onDone }: { onDone: () => Promise<unknown> | void }) {
+  const { t } = useI18n();
+  const [shop, setShop] = useState(false);
+  const [name, setName] = useState("");
+  const [cr, setCr] = useState("");
+  const [vat, setVat] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <section className="card stack" style={{ marginTop: "var(--s3)" }}>
+      <div className="row"><IconShield /> <strong>{t("verify.title")}</strong></div>
+      <p className="small muted" style={{ margin: 0 }}>{t("verify.body")}</p>
+      <label className="row" style={{ cursor: "pointer" }}>
+        <input type="checkbox" checked={shop} onChange={(e) => setShop(e.target.checked)} style={{ width: 20, height: 20 }} />
+        <span>{t("verify.isShop")}</span>
+      </label>
+      {shop && (
+        <>
+          <Field label={t("verify.businessName")}>{(id) => <input id={id} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} dir="auto" />}</Field>
+          <Field label={t("verify.cr")} hint={t("verify.crHint")}>{(id, d) => <input id={id} className="input" inputMode="numeric" value={cr} onChange={(e) => setCr(e.target.value)} maxLength={12} dir="ltr" aria-describedby={d} />}</Field>
+          <Field label={t("verify.vat")} hint={t("verify.vatHint")} optional>{(id, d) => <input id={id} className="input" inputMode="numeric" value={vat} onChange={(e) => setVat(e.target.value)} maxLength={17} dir="ltr" aria-describedby={d} />}</Field>
+        </>
+      )}
+      {error && <Notice kind="bad">{error}</Notice>}
+      <AsyncButton
+        className="btn sm"
+        disabled={shop && (name.trim().length < 2 || cr.trim().length < 10)}
+        onClick={async () => {
+          setError(null);
+          try {
+            await api("/api/me/request-seller-verification", { body: { business: shop ? { name, crNumber: cr, vatNumber: vat.trim() || null } : null } });
+            await onDone();
+          } catch (e) {
+            setError((e as ApiError).message);
+          }
+        }}
+      >
+        {t("verify.send")}
+      </AsyncButton>
+    </section>
+  );
+}
+
+/** PDPL rights in the app: a copy of your data, and deleting the account. */
+function YourData() {
+  const { t } = useI18n();
+  const { refresh } = useSession();
+  const nav = useNavigate();
+  const [open, setOpen] = useState(false);
+  const [check, setCheck] = useState<{ openOrders: number; pendingPayouts: number } | null>(null);
+  const [typed, setTyped] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const blocked = !!check && (check.openOrders > 0 || check.pendingPayouts > 0);
+  return (
+    <section className="card stack" style={{ marginTop: "var(--s5)" }} aria-labelledby="your-data">
+      <strong id="your-data">{t("data.title")}</strong>
+      <p className="small muted" style={{ margin: 0 }}>{t("data.body")}</p>
+      <a className="btn sm" href="/api/me/export" download>{t("data.download")}</a>
+      {!open ? (
+        <button
+          className="btn ghost sm"
+          style={{ color: "var(--danger)" }}
+          onClick={async () => {
+            setOpen(true);
+            setCheck(await api("/api/me/delete-check"));
+          }}
+        >
+          {t("data.delete")}
+        </button>
+      ) : (
+        <div className="stack">
+          <Notice kind="warn">{t("data.deleteWarn")}</Notice>
+          {blocked && <Notice kind="bad">{t("data.deleteBlocked", { o: check!.openOrders, p: check!.pendingPayouts })}</Notice>}
+          {!blocked && (
+            <>
+              <Field label={t("data.typeDelete")}>
+                {(id) => <input id={id} className="input" value={typed} onChange={(e) => setTyped(e.target.value)} dir="ltr" autoComplete="off" />}
+              </Field>
+              {error && <Notice kind="bad">{error}</Notice>}
+              <AsyncButton
+                className="btn danger sm"
+                disabled={typed !== "DELETE"}
+                onClick={async () => {
+                  setError(null);
+                  try {
+                    await api("/api/me/delete", { body: { confirm: typed } });
+                    await refresh();
+                    nav("/");
+                  } catch (e) {
+                    setError((e as ApiError).message);
+                  }
+                }}
+              >
+                {t("data.deleteConfirm")}
+              </AsyncButton>
+            </>
+          )}
+          <button className="btn ghost sm" onClick={() => setOpen(false)}>{t("common.cancel")}</button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -233,8 +339,15 @@ function SettingsTab() {
         </Link>
         <Link className="list-item" to="/favorites"><IconHeart /> <span className="grow">{t("account.favorites")}</span><IconNext size={18} className="muted" /></Link>
         <Link className="list-item" to="/offers"><IconTag /> <span className="grow">{t("account.offers")}</span><IconNext size={18} className="muted" /></Link>
+        <Link className="list-item" to="/support"><IconChat /> <span className="grow">{t("account.support")}</span><IconNext size={18} className="muted" /></Link>
+      </div>
+      <div className="card" style={{ padding: 0, marginTop: "var(--s5)" }} aria-label={t("info.more")} role="navigation">
+        {INFO_LINKS.map((l) => (
+          <Link key={l.to} className="list-item" to={l.to} style={{ minHeight: 56 }}><span className="grow">{t(l.key)}</span><IconNext size={18} className="muted" /></Link>
+        ))}
       </div>
       {me.staffRole && <StaffMfa />}
+      {!me.staffRole && <YourData />}
       <button
         className="btn danger block"
         style={{ marginTop: "var(--s5)" }}
@@ -336,16 +449,13 @@ function ContactRow({ kind, value }: { kind: "email" | "phone"; value: string | 
   const [error, setError] = useState<string | null>(null);
   const isEmail = kind === "email";
   const suggestions = isEmail && !challenge ? suggestEmails(contact) : [];
+  const reauth = useReauth();
   const reset = () => { setOpen(false); setContact(""); setChallenge(null); setCode(""); setError(null); };
-  const send = async () => {
-    setError(null);
-    try {
+  const send = () =>
+    reauth.guard(async () => {
       setChallenge(await api(`/api/me/contact/${kind}/send`, { body: isEmail ? { email: contact } : { phone: contact } }));
       setCode("");
-    } catch (e) {
-      setError(errText(e));
-    }
-  };
+    }, setError);
 
   return (
     <div className="info-row" style={{ flexWrap: "wrap" }}>
@@ -362,7 +472,8 @@ function ContactRow({ kind, value }: { kind: "email" | "phone"; value: string | 
 
       {open && !value && (
         <div style={{ flexBasis: "100%", paddingBottom: "var(--s3)" }}>
-          {!challenge ? (
+          {reauth.prompt}
+          {reauth.prompt ? null : !challenge ? (
             <>
               <Field label={t(isEmail ? "signin.email" : "signin.phone")} hint={t(isEmail ? "signin.emailHint" : "signin.phoneHint")} error={error}>
                 {(id, d) => (
@@ -408,17 +519,14 @@ function ContactRow({ kind, value }: { kind: "email" | "phone"; value: string | 
                 <AsyncButton
                   className="btn primary sm"
                   disabled={code.length !== 6}
-                  onClick={async () => {
-                    setError(null);
-                    try {
+                  onClick={() =>
+                    reauth.guard(async () => {
                       await api(`/api/me/contact/${kind}/verify`, { body: { challengeId: challenge.challengeId, code, ...(isEmail ? { email: contact } : { phone: contact }) } });
                       await refresh();
                       toast(t("profile.contactAdded"));
                       reset();
-                    } catch (e) {
-                      setError(errText(e));
-                    }
-                  }}
+                    }, setError)
+                  }
                 >
                   {t("profile.verify")}
                 </AsyncButton>
@@ -629,6 +737,7 @@ function PayoutForm({ onDone }: { onDone: () => void }) {
   const [iban, setIban] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const reauth = useReauth();
   const check = checkIban(iban);
   const ibanMsg =
     check.state === "bad_format" ? t("iban.badFormat") : check.state === "bad_checksum" ? t("iban.badChecksum") : null;
@@ -668,22 +777,85 @@ function PayoutForm({ onDone }: { onDone: () => void }) {
         <span className="small">{t("payout.confirm")}</span>
       </label>
       {error && <div style={{ marginTop: "var(--s3)" }}><Notice kind="bad">{error}</Notice></div>}
-      <FormActions
-        onCancel={onDone}
-        disabled={!holderOk || check.state !== "ok" || !confirm}
-        onSave={async () => {
-          setError(null);
-          try {
-            await api("/api/me/payout", { method: "PUT", body: { holderName: holder, iban, confirm: true } });
-            toast(t("common.saved"));
-            onDone();
-          } catch (e) {
-            setError(errText(e));
+      {reauth.prompt ? (
+        <div style={{ marginTop: "var(--s4)" }}>{reauth.prompt}</div>
+      ) : (
+        <FormActions
+          onCancel={onDone}
+          disabled={!holderOk || check.state !== "ok" || !confirm}
+          onSave={() =>
+            reauth.guard(async () => {
+              await api("/api/me/payout", { method: "PUT", body: { holderName: holder, iban, confirm: true } });
+              toast(t("payout.saved"));
+              onDone();
+            }, setError)
           }
-        }}
-      />
+        />
+      )}
     </div>
   );
+}
+
+type ReauthChallenge = { challengeId: string; sentTo: string; devCode?: string };
+
+/**
+ * Sign-in details and the payout account change only after a fresh code to the account's own e-mail or phone.
+ * `guard(action, setError)` runs the action; when the server asks to confirm it's you, it sends that code, shows
+ * `prompt` in place of the form, and runs the action again once the code is confirmed. Other errors go to setError.
+ */
+function useReauth() {
+  const { t } = useI18n();
+  const [pending, setPending] = useState<(ReauthChallenge & { retry: () => Promise<void> }) | null>(null);
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const guard = async (action: () => Promise<unknown>, onError: (msg: string | null) => void): Promise<void> => {
+    onError(null);
+    try {
+      await action();
+    } catch (e) {
+      if ((e as ApiError).code !== "reauth_required") return onError(errText(e));
+      try {
+        const ch = await api<ReauthChallenge>("/api/me/reauth/send", { body: {} });
+        setCode("");
+        setError(null);
+        setPending({ ...ch, retry: () => guard(action, onError) });
+      } catch (e2) {
+        onError(errText(e2));
+      }
+    }
+  };
+
+  const prompt = pending && (
+    <div className="card" role="group" aria-label={t("reauth.title")}>
+      <Field label={t("reauth.title")} hint={t("reauth.intro", { to: pending.sentTo })} error={error}>
+        {(id, d) => (
+          <input id={id} className="input otp" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(onlyDigits(e.target.value, 6))} aria-describedby={d} aria-invalid={!!error || undefined} autoFocus />
+        )}
+      </Field>
+      {pending.devCode && <Notice kind="warn">{t("signin.devCode", { c: pending.devCode })}</Notice>}
+      <div className="row" style={{ marginTop: "var(--s3)" }}>
+        <AsyncButton
+          className="btn primary sm"
+          disabled={code.length !== 6}
+          onClick={async () => {
+            setError(null);
+            try {
+              await api("/api/me/reauth/verify", { body: { challengeId: pending.challengeId, code } });
+            } catch (e) {
+              return setError(errText(e));
+            }
+            setPending(null);
+            await pending.retry();
+          }}
+        >
+          {t("reauth.confirm")}
+        </AsyncButton>
+        <button type="button" className="btn ghost sm" onClick={() => setPending(null)}>{t("profile.cancel")}</button>
+      </div>
+    </div>
+  );
+  return { guard, prompt };
 }
 
 function StaffMfa() {

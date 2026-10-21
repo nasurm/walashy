@@ -238,6 +238,11 @@ export const A = {
   transferRefPrompt: ["Bank transfer reference", "مرجع التحويل البنكي"],
   bankDetails: ["Bank details", "البيانات البنكية"],
   holderName: ["Account holder", "صاحب الحساب"],
+  ibanChanged: ["IBAN last changed", "آخر تغيير للآيبان"],
+  ibanHold: [
+    "The seller changed this IBAN recently. Payouts to it are held until {when}; confirm the change with the seller before sending money.",
+    "غيّر البائع هذا الآيبان مؤخراً. التحويلات إليه موقوفة حتى {when}؛ تأكد من التغيير مع البائع قبل إرسال أي مبلغ.",
+  ],
   bankHint: [
     "Transfer this exact amount, then mark the payout paid with the transfer reference. Viewing these details is recorded in the audit log.",
     "حوّل هذا المبلغ بالضبط ثم أكّد التحويل بمرجعه. عرض هذه البيانات يُسجَّل في سجل التدقيق.",
@@ -464,6 +469,28 @@ export const A = {
   emptyFiltered: ["No matches", "لا توجد نتائج مطابقة"],
   emptyFilteredBody: ["Try a different search or clear the filters.", "جرّب بحثاً آخر أو امسح المرشحات."],
   clearSearch: ["Clear search", "مسح البحث"],
+  business: ["Business", "المنشأة"],
+  individual: ["Individual", "فرد"],
+  crNumber: ["CR no.", "السجل التجاري"],
+  vatNumber: ["VAT no.", "الرقم الضريبي"],
+  verifyCheckHint: ["Shops: check the CR on the Ministry of Commerce site and the VAT number on ZATCA before verifying.", "للمتاجر: تحقّق من السجل التجاري في موقع وزارة التجارة ومن الرقم الضريبي في هيئة الزكاة قبل التوثيق."],
+  // Help requests
+  support: ["Help requests", "طلبات المساعدة"],
+  emptySupport: ["No open help requests", "لا طلبات مساعدة مفتوحة"],
+  emptySupportBody: ["Problems buyers report and questions people send appear here.", "تظهر هنا المشكلات التي يبلغ عنها المشترون والأسئلة المرسلة."],
+  ref: ["Ref.", "الرقم"],
+  customer: ["Customer", "العميل"],
+  subject: ["Subject", "الموضوع"],
+  waitingOn: ["Waiting on", "بانتظار"],
+  waitingUs: ["Us", "نحن"],
+  waitingThem: ["Customer or seller", "العميل أو البائع"],
+  replyAsWalashy: ["Reply as the Walashy team", "الرد باسم فريق Walashy"],
+  sendReply: ["Send reply", "إرسال الرد"],
+  resolveRequest: ["Resolve", "حل الطلب"],
+  closeRequest: ["Close without action", "إغلاق دون إجراء"],
+  resolutionPrompt: ["What was decided? The customer and the seller see this.", "ما القرار؟ يراه العميل والبائع."],
+  openOrder: ["Open the order (refunds are there)", "افتح الطلب (الاسترداد من هناك)"],
+  photosCount: ["Photos", "الصور"],
 } as const;
 
 export type AKey = keyof typeof A;
@@ -483,9 +510,13 @@ export const STATUS: Record<string, [string, string]> = {
   user: ["User", "مستخدم"], staff: ["Staff", "موظف"], system: ["System", "النظام"], auto_rule: ["Auto rule", "قاعدة تلقائية"],
   listing: ["Listing", "إعلان"], message: ["Message", "رسالة"],
   scam: ["Scam", "احتيال"], stolen: ["Stolen", "مسروق"], counterfeit: ["Counterfeit", "مقلّد"], wrong_info: ["Wrong information", "معلومات خاطئة"], abuse: ["Abuse", "إساءة"], spam: ["Spam", "رسائل مزعجة"], other: ["Other", "أخرى"],
+  resolved: ["Resolved", "تم الحل"], closed: ["Closed", "مغلق"], order_issue: ["Order problem", "مشكلة في طلب"], question: ["Question", "سؤال"],
+  not_received: ["Not received", "لم يصل"], not_as_described: ["Not as described", "غير مطابق للوصف"], locked: ["Account-locked", "مقفل بحساب"],
+  not_genuine: ["Not genuine", "غير أصلي"], damaged: ["Damaged", "تالف"], not_shipped: ["Not sent", "لم يُرسل"], payment: ["Payment", "الدفع"],
+  account: ["Account", "الحساب"], selling: ["Selling", "البيع"], customer: ["Customer", "العميل"], seller: ["Seller", "البائع"],
   checkout: ["Checkout", "شراء"], offer: ["Offer", "عرض"], manual: ["Manual", "يدوي"], automatic: ["Automatic", "تلقائي"],
 };
 
-export const GOOD = new Set(["active", "completed", "verified", "succeeded", "paid", "accepted", "fulfilled", "won", "actioned", "done", "authorized"]);
+export const GOOD = new Set(["resolved", "active", "completed", "verified", "succeeded", "paid", "accepted", "fulfilled", "won", "actioned", "done", "authorized"]);
 export const WARN = new Set(["pending", "paused", "open", "queued", "running", "pending_payment", "pending_authorization", "shipped", "ready_for_pickup", "in_transit", "on_hold", "draft", "partially_refunded", "sold_out"]);
 export const BAD = new Set(["removed", "suspended", "failed", "cancelled", "refunded", "disputed", "rejected", "lost", "expired"]);

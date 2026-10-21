@@ -6,8 +6,8 @@ import { useI18n } from "../lib/i18n";
 import type { MessageKey } from "../lib/messages";
 import { useRequireAuth, useSession } from "../lib/session";
 import { useAsync } from "../lib/useAsync";
-import { IconChat, IconFlag, IconNext, IconShield, IconStore, IconTag, IconTruck, IconVerified } from "../ui/icons";
-import { AsyncButton, ConfirmDialog, Grade, GradeGuide, ErrorState, HeartButton, Loading, QtyStepper, SpecList, useToast, type PublicSpec } from "../ui/kit";
+import { IconChat, IconCheck, IconFlag, IconNext, IconShield, IconStore, IconTag, IconTruck, IconVerified } from "../ui/icons";
+import { AsyncButton, ConfirmDialog, Grade, GradeGuide, ErrorState, HeartButton, Loading, PaymentMethods, QtyStepper, SpecList, WarrantyText, useToast, type PublicSpec, type Warranty } from "../ui/kit";
 
 type Other = { id: string; priceCents: number; currency: string; condition: string; city: string; deliveryAvailable: boolean; seller: { displayName: string; verified: boolean }; coverUrl: string | null };
 type Detail = {
@@ -33,8 +33,10 @@ type Detail = {
   deliveryFeeCents: number;
   deliveryDays: number;
   aiAssisted: boolean;
+  imeiRecorded?: boolean;
+  warranty?: Warranty;
   photos: { id: string; url: string; thumbUrl: string; view: string }[];
-  seller: { id: string; displayName: string; verified: boolean; city: string; memberSince: string; rating: { average: number | null; count: number } };
+  seller: { id: string; displayName: string; verified: boolean; city: string; memberSince: string; rating: { average: number | null; count: number }; business?: { name: string } | null };
   bestOfferCents: number | null;
   offerCount: number;
   otherSellers: Other[];
@@ -246,6 +248,7 @@ export function ListingPage() {
                     {l.seller.rating.count ? t("listing.ratingLine", { avg: l.seller.rating.average ?? "", n: l.seller.rating.count }) : t("listing.noReviews")}
                     {" · "}{t("listing.memberSince", { d: date(l.seller.memberSince, { month: "short", year: "numeric" }) })}
                   </span>
+                  {l.seller.business && <span><IconStore size={14} /> {t("shop.registered")}</span>}
                   <Link to={`/s/${l.seller.id}`} className="link small">{t("seller.allListings")}</Link>
                 </span>
                 {!isOwner && (
@@ -264,6 +267,9 @@ export function ListingPage() {
             </div>
 
             <div className="protect"><IconShield size={18} /> <span>{t("listing.protection")}</span></div>
+            <PaymentMethods totalCents={l.priceCents} currency={l.currency} />
+            {l.imeiRecorded && <div className="protect"><IconCheck size={18} /> <span>{t("imei.recorded")}</span></div>}
+            {l.warranty && <div className="protect"><IconShield size={18} /> <span><WarrantyText w={l.warranty} /></span></div>}
           </div>
         </aside>
 

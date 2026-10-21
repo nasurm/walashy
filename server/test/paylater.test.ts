@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { payments } from "../src/adapters/payments/index.js";
 import { paylinkMobile } from "../src/adapters/payments/paylink.js";
-import { createPublishedListing, listingRow, login, ownerQuery, sandboxSubmit, staff } from "./helpers.js";
+import { createPublishedListing, listingRow, login, ownerQuery, reauth, sandboxSubmit, staff } from "./helpers.js";
 
 // The sandbox with Paylink's limits: no card hold, refunds and payouts done by staff, payer mobile required.
 const PAYLINK_LIKE = { hold: false, apiRefunds: false, apiPayouts: false, payerMobile: true };
@@ -112,6 +112,78 @@ describe("offers paid after acceptance (providers without a card hold)", () => {
     const once = await fin.req("POST", `/api/admin/orders/${orderId}/refund`, { amountCents: 5000, reason: "Shipping refund", reference: "PL-RF-78" });
     expect(once.json).toMatchObject({ ok: true, manual: true, settled: true });
     expect((await ownerQuery("SELECT status, provider_ref FROM refunds WHERE id = $1", [once.json.refundId]))[0]).toEqual({ status: "succeeded", provider_ref: "PL-RF-78" });
+  });
+
+  it("holds payouts for 72 hours after the seller's IBAN changes, and shows staff why", async () => {
+    const { seller, buyer, orderId } = await acceptedOrder();
+    const pay = await buyer.req("POST", `/api/orders/${orderId}/pay`, {});
+    await sandboxSubmit(pay.json.paymentUrl, "approve");
+    await seller.req("POST", `/api/orders/${orderId}/fulfil`, { trackingNote: "Courier 2" });
+    await buyer.req("POST", `/api/orders/${orderId}/confirm-received`, {});
+    await reauth(seller.req);
+    expect((await seller.req("PUT", "/api/me/payout", { holderName: "Sara Alqahtani", iban: "SA03 8000 0000 6080 1016 7519", confirm: true })).status).toBe(200);
+
+    const fin = await staff("finance");
+    const [po] = await ownerQuery("SELECT id FROM payouts WHERE order_id = $1", [orderId]);
+    const bank = (await fin.req("GET", `/api/admin/payouts/${po.id}/bank`)).json;
+    expect(bank.ibanChangedAt).toBeTruthy();
+    expect(new Date(bank.holdUntil).getTime()).toBeGreaterThan(Date.now() + 71 * 3_600_000);
+    const held = await fin.req("POST", `/api/admin/payouts/${po.id}/mark-paid`, { reference: "TRF-2001" });
+    expect(held.status).toBe(409);
+    expect(held.json.error.message).toMatch(/72 hours/);
+
+    await ownerQuery("UPDATE users SET payout_changed_at = now() - interval '73 hours' WHERE id = $1", [seller.id]);
+    expect((await fin.req("GET", `/api/admin/payouts/${po.id}/bank`)).json.holdUntil).toBeNull();
+    expect((await fin.req("POST", `/api/admin/payouts/${po.id}/mark-paid`, { reference: "TRF-2001" })).status).toBe(200);
+  });
+});
+
+describe("pay-later offers can't be used to block sellers", () => {
+  it("allows a few open offers at a believable price", async () => {
+    const seller = await login();
+    const buyer = await login();
+    const l = await createPublishedListing(seller, { brand: "Samsung", model: model(), price: 50000 });
+    const tooHigh = await buyer.req("POST", "/api/offers", offer(l.productId, 80000)); // more than 1.5× the dearest listing
+    expect(tooHigh.status).toBe(400);
+    expect(tooHigh.json.error.message).toContain("750 SAR");
+    for (let i = 0; i < 3; i++) expect((await buyer.req("POST", "/api/offers", offer(l.productId, 40000 + i))).status).toBe(200);
+    const fourth = await buyer.req("POST", "/api/offers", offer(l.productId, 40100));
+    expect(fourth.status).toBe(409);
+    expect(fourth.json.error.message).toMatch(/too many offers/);
+  });
+
+  it("lets the seller pick a real offer over a higher unpaid one, and shuts out buyers who don't pay", async () => {
+    const [s1, s2, s3, griefer, honest] = await Promise.all([login(), login(), login(), login(), login()]);
+    const l1 = await createPublishedListing(s1, { brand: "Samsung", model: model(), price: 50000 });
+    const l2 = await createPublishedListing(s2, { brand: "Samsung", model: model(), price: 50000 });
+    const l3 = await createPublishedListing(s3, { brand: "Samsung", model: model(), price: 50000 });
+    await griefer.req("POST", "/api/offers", offer(l1.productId, 70000));
+    const queued = (await griefer.req("POST", "/api/offers", offer(l2.productId, 60000))).json.offerId;
+    const bait = (await griefer.req("POST", "/api/offers", offer(l3.productId, 65000))).json.offerId;
+    const real = (await honest.req("POST", "/api/offers", offer(l1.productId, 42000))).json.offerId;
+
+    // The higher offer doesn't block the one the seller chose.
+    expect((await s1.req("POST", `/api/listings/${l1.id}/sell-now`, { offerId: real, expectedUnitPriceCents: 42000, confirm: true })).status).toBe(200);
+
+    // Another seller accepts one of the griefer's offers, which is never paid.
+    const sold = await s3.req("POST", `/api/listings/${l3.id}/sell-now`, { offerId: bait, expectedUnitPriceCents: 65000, confirm: true });
+    expect(sold.status).toBe(200);
+    await ownerQuery("UPDATE orders SET reservation_expires_at = now() - interval '1 minute' WHERE id = $1", [sold.json.orderId]);
+    const { handlers } = await import("../src/worker.js");
+    await handlers["orders.expire_unpaid"]({ orderId: sold.json.orderId });
+
+    // Their other unpaid offers are withdrawn, and they can't make new ones for now.
+    expect((await ownerQuery("SELECT status FROM offers WHERE id = $1", [queued]))[0].status).toBe("cancelled");
+    const again = await griefer.req("POST", "/api/offers", offer(l2.productId, 45000));
+    expect(again.status).toBe(403);
+
+    // Even an offer of theirs still standing is skipped by automatic acceptance.
+    await ownerQuery("UPDATE offers SET status = 'active' WHERE id = $1", [queued]);
+    await honest.req("POST", "/api/offers", offer(l2.productId, 41000));
+    await s2.req("PUT", `/api/listings/${l2.id}/auto-accept`, { enabled: true, minNetCents: 100, confirm: true });
+    await handlers["offers.match"]({ listingId: l2.id });
+    const [order] = await ownerQuery("SELECT o.buyer_id FROM orders o JOIN order_items i ON i.order_id = o.id WHERE i.listing_id = $1", [l2.id]);
+    expect(order.buyer_id).toBe(honest.id);
   });
 });
 

@@ -14,8 +14,9 @@ import { log } from "../lib/logger.js";
 import { getFees, platformFee } from "../lib/money.js";
 import { rateLimit } from "../lib/ratelimit.js";
 import { actorOf, idParam, localeOf, noStore, parse, requireUser } from "../http.js";
-import { acceptOffer, applyPaymentEvent, cancelCheckout, eligibleOffers, offerOrderPaymentUrl, payerOf, reserveStock, settleIfPaid } from "./commerce.js";
+import { NOT_LAPSED_BUYER, acceptOffer, applyPaymentEvent, cancelCheckout, eligibleOffers, offerOrderPaymentUrl, payerOf, requestRefund, reserveStock, settleIfPaid } from "./commerce.js";
 import { CONDITIONS } from "./listing-rules.js";
+import { CARRIERS, CARRIER_KEYS, trackingUrl, type Carrier } from "../lib/carriers.js";
 
 const cartSchema = z.object({
   items: z
@@ -288,6 +289,7 @@ export async function marketRoutes(app: FastifyInstance) {
       const amount = body.unitPriceCents * body.quantity + (body.deliveryMode === "pickup" ? 0 : body.maxDeliveryFeeCents);
       const expiresAt = new Date(Date.now() + body.expiresInHours * 3_600_000);
       if (!hold) {
+        await payLaterGuards(db, u.id, product.id, body.listingId, body.unitPriceCents);
         const o = await one(
           db,
           `INSERT INTO offers (buyer_id, product_id, listing_id, min_condition, quantity, unit_price_cents, currency, delivery_mode, city, max_delivery_fee_cents, status, authorized_at, expires_at)
@@ -420,11 +422,11 @@ export async function marketRoutes(app: FastifyInstance) {
     const rows = await tx(actorOf(req), (db) =>
       many(
         db,
-        `SELECT o.*, other.display_name AS other_name,
+        `SELECT o.*, coalesce(other.display_name, '—') AS other_name,
            (SELECT json_agg(json_build_object('id', i.id, 'listingId', i.listing_id, 'title', i.title, 'quantity', i.quantity, 'unitPriceCents', i.unit_price_cents,
               'coverId', (SELECT m.id FROM media m WHERE m.listing_id = i.listing_id AND m.kind = 'photo' AND m.is_public ORDER BY m.position LIMIT 1)))
             FROM order_items i WHERE i.order_id = o.id) AS items
-         FROM orders o JOIN public_profiles other ON other.id = CASE WHEN $2 = 'buyer' THEN o.seller_id ELSE o.buyer_id END
+         FROM orders o LEFT JOIN public_profiles other ON other.id = CASE WHEN $2 = 'buyer' THEN o.seller_id ELSE o.buyer_id END
          WHERE ${role === "buyer" ? "o.buyer_id" : "o.seller_id"} = $1 AND NOT (o.status = 'cancelled' AND o.paid_at IS NULL AND o.created_at < now() - interval '2 days')
          ORDER BY o.created_at DESC LIMIT 100`,
         [u.id, role],
@@ -450,7 +452,8 @@ export async function marketRoutes(app: FastifyInstance) {
         db,
         `SELECT i.id, i.listing_id AS "listingId", i.title, i.quantity, i.unit_price_cents AS "unitPriceCents",
            (SELECT m.id FROM media m WHERE m.listing_id = i.listing_id AND m.kind = 'photo' AND m.is_public ORDER BY m.position LIMIT 1) AS "coverId",
-           (SELECT json_build_object('rating', r.rating, 'body', r.body) FROM reviews r WHERE r.order_item_id = i.id) AS review
+           (SELECT json_build_object('rating', r.rating, 'body', r.body) FROM reviews r WHERE r.order_item_id = i.id) AS review,
+           (SELECT l.imei_last4 FROM listings l WHERE l.id = i.listing_id) AS "imeiLast4"
          FROM order_items i WHERE i.order_id = $1`,
         [id],
       );
@@ -460,7 +463,23 @@ export async function marketRoutes(app: FastifyInstance) {
         [o.buyer_id, o.seller_id, items.map((i) => i.listingId)],
       );
       const payout = role === "seller" ? await one(db, "SELECT status, amount_cents, available_at FROM payouts WHERE order_id = $1", [id]) : null;
-      return { ...orderView({ ...o, other_name: other?.display_name, items }, role), conversationId: conv?.id ?? null, payout };
+      const issue = await one(db, "SELECT id, ref_no FROM support_tickets WHERE order_id = $1 AND status = 'open'", [id]);
+      const shipBy = await shipDeadline(db, o);
+      return {
+        ...orderView({ ...o, other_name: other?.display_name, items }, role),
+        conversationId: conv?.id ?? null,
+        payout,
+        openIssue: issue ? { id: issue.id, refNo: Number(issue.ref_no) } : null,
+        shipBy,
+        // Not sent in time: the buyer may cancel for a full refund.
+        canCancelLate: role === "buyer" && o.status === "paid" && !!shipBy && new Date(shipBy).getTime() + config.SHIP_GRACE_DAYS * 86_400_000 < Date.now(),
+        autoCompleteAt: ["shipped", "ready_for_pickup"].includes(o.status) && o.shipped_at && !issue
+          ? new Date(new Date(o.shipped_at).getTime() + config.ORDER_AUTO_COMPLETE_DAYS * 86_400_000).toISOString()
+          : null,
+        // Problems can still be reported for a few days after an order completes.
+        canReport: role === "buyer" && !issue && (["paid", "shipped", "ready_for_pickup"].includes(o.status)
+          || (o.status === "completed" && new Date(o.completed_at).getTime() > Date.now() - 3 * 86_400_000)),
+      };
     });
   });
 
@@ -476,16 +495,67 @@ export async function marketRoutes(app: FastifyInstance) {
   app.post("/api/orders/:id/fulfil", async (req) => {
     const u = requireUser(req);
     const { id } = parse(idParam, req.params);
-    const body = parse(z.object({ trackingNote: z.string().trim().max(300).default("") }), req.body);
+    const body = parse(fulfilBody, req.body);
     return tx(actorOf(req), async (db) => {
       const o = await one(db, "SELECT * FROM orders WHERE id = $1 AND seller_id = $2 FOR UPDATE", [id, u.id]);
       if (!o) throw notFound();
       if (o.status !== "paid") throw conflict("Only paid orders can be marked as sent or ready.");
       const status = o.fulfillment === "delivery" ? "shipped" : "ready_for_pickup";
-      await db.query("UPDATE orders SET status = $2, tracking_note = $3, shipped_at = now() WHERE id = $1", [id, status, body.trackingNote || null]);
+      await db.query("UPDATE orders SET status = $2, tracking_note = $3, shipped_at = now(), carrier = $4, tracking_number = $5 WHERE id = $1", [
+        id, status, body.trackingNote || null, body.carrier ?? null, body.trackingNumber ?? null,
+      ]);
       const first = await one(db, "SELECT title FROM order_items WHERE order_id = $1 LIMIT 1", [id]);
       await notify(db, o.buyer_id, `order.${status}`, status === "shipped" ? NOTIFY.shipped : NOTIFY.readyForPickup, { title: first.title, note: body.trackingNote }, `/orders/${id}`);
       return { ok: true, status };
+    });
+  });
+
+  // The seller didn't send the order within the listing's dispatch time (plus a grace period): the buyer may cancel
+  // it for a full refund, and the stock goes back on sale.
+  app.post("/api/orders/:id/cancel-late", async (req) => {
+    const u = requireUser(req);
+    const { id } = parse(idParam, req.params);
+    const r = await tx(SYSTEM, async (db) => {
+      const o = await one(db, "SELECT o.*, p.provider_ref FROM orders o JOIN payments p ON p.id = o.payment_id WHERE o.id = $1 AND o.buyer_id = $2 FOR UPDATE OF o", [id, u.id]);
+      if (!o) throw notFound();
+      const shipBy = await shipDeadline(db, o);
+      if (o.status !== "paid" || !shipBy || new Date(shipBy).getTime() + config.SHIP_GRACE_DAYS * 86_400_000 > Date.now())
+        throw conflict("This order can't be cancelled now. If it hasn't arrived, report a problem instead.");
+      await db.query("UPDATE orders SET status = 'cancelled', cancelled_at = now() WHERE id = $1", [id]);
+      for (const it of await many(db, "SELECT listing_id, quantity FROM order_items WHERE order_id = $1", [id]))
+        await db.query(
+          `UPDATE listings SET quantity_available = quantity_available + $2,
+             status = CASE WHEN status = 'sold_out' THEN 'active' ELSE status END, updated_at = now() WHERE id = $1`,
+          [it.listing_id, it.quantity],
+        );
+      const amount = o.subtotal_cents + o.delivery_fee_cents;
+      const refund = await one(db, "INSERT INTO refunds (payment_id, order_id, amount_cents, reason, requested_by) VALUES ($1, $2, $3, 'not_shipped_in_time', $4) RETURNING id", [
+        o.payment_id, id, amount, u.id,
+      ]);
+      const title = (await one(db, "SELECT title FROM order_items WHERE order_id = $1 LIMIT 1", [id]))?.title ?? "";
+      await notify(db, o.seller_id, "order.cancelled_late", NOTIFY.orderCancelledLate, { title }, `/orders/${id}`);
+      await audit(db, { actorId: u.id, actorType: "user", action: "order.cancelled_late", targetType: "order", targetId: id, ip: req.ip, requestId: req.id });
+      return { ref: o.provider_ref, amount, refundId: refund.id };
+    });
+    // After commit, like staff refunds: the refund webhook settles it (or staff confirm it for manual providers).
+    await requestRefund(r.ref, r.amount, r.refundId);
+    return { ok: true };
+  });
+
+  // Courier and tracking number can be added or corrected after sending.
+  app.put("/api/orders/:id/tracking", async (req) => {
+    const u = requireUser(req);
+    const { id } = parse(idParam, req.params);
+    const body = parse(fulfilBody.omit({ trackingNote: true }).required({ carrier: true, trackingNumber: true }), req.body);
+    return tx(actorOf(req), async (db) => {
+      const r = await db.query(
+        "UPDATE orders SET carrier = $3, tracking_number = $4 WHERE id = $1 AND seller_id = $2 AND fulfillment = 'delivery' AND status IN ('paid', 'shipped') RETURNING buyer_id",
+        [id, u.id, body.carrier, body.trackingNumber],
+      );
+      if (!r.rowCount) throw conflict("Tracking can be added only to delivery orders that haven't completed.");
+      const title = (await one(db, "SELECT title FROM order_items WHERE order_id = $1 LIMIT 1", [id]))?.title ?? "";
+      await notify(db, r.rows[0].buyer_id, "order.tracking", NOTIFY.trackingAdded, { title, carrier: CARRIERS[body.carrier!].name.en, number: body.trackingNumber! }, `/orders/${id}`);
+      return { ok: true };
     });
   });
 
@@ -499,6 +569,13 @@ export async function marketRoutes(app: FastifyInstance) {
       if (!o) throw notFound();
       if (!["shipped", "ready_for_pickup", "paid"].includes(o.status)) throw conflict("This order can't be confirmed now.");
       await completeOrder(db, o);
+      // Confirming receipt settles any problem the buyer reported on this order.
+      const closed = await many(
+        db,
+        "UPDATE support_tickets SET status = 'closed', resolution = 'The buyer confirmed receipt.', resolved_by = $2, resolved_at = now() WHERE order_id = $1 AND status = 'open' RETURNING id",
+        [id, u.id],
+      );
+      for (const t of closed) await db.query("INSERT INTO support_messages (ticket_id, author_role, body) VALUES ($1, 'system', 'The buyer confirmed receipt.')", [t.id]);
       await audit(db, { actorId: u.id, actorType: "user", action: "order.completed", targetType: "order", targetId: id, ip: req.ip, requestId: req.id });
       return { ok: true };
     });
@@ -575,6 +652,8 @@ export async function marketRoutes(app: FastifyInstance) {
       if (!p) throw notFound();
       const ar = localeOf(req) === "ar";
       reply.header("Content-Type", "text/html; charset=utf-8").header("Cache-Control", "no-store");
+      // This development-only page carries its styles inline, so it gets its own policy.
+      reply.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
       return sandboxPage(p, ar);
     });
     app.post("/sandbox/pay/:ref", async (req, reply) => {
@@ -585,6 +664,52 @@ export async function marketRoutes(app: FastifyInstance) {
       return reply.redirect(r.returnUrl ?? p?.return_url ?? "/");
     });
   }
+}
+
+/**
+ * Pay-later offers (providers without a card hold) cost nothing to place, and a seller's stock is reserved once one is
+ * accepted, so they're kept honest: a few open at a time, at a believable price, and none for a while after letting an
+ * accepted offer lapse unpaid.
+ */
+const MAX_OPEN_UNPAID_OFFERS = 3;
+const OFFER_PRICE_CAP_PCT = 150;
+async function payLaterGuards(db: Db, buyerId: string, productId: string, listingId: string | undefined, unitPriceCents: number) {
+  const lapsed = await one(db, `SELECT NOT ${NOT_LAPSED_BUYER} AS lapsed FROM (SELECT $1::uuid AS buyer_id) o`, [buyerId]);
+  if (lapsed.lapsed)
+    throw forbidden("An offer you won wasn't paid in time, so you can't make new offers for a few days. You can still buy at the listed price.");
+  const open = await one(db, "SELECT count(*)::int AS n FROM offers WHERE buyer_id = $1 AND status = 'active' AND payment_id IS NULL AND expires_at > now()", [buyerId]);
+  if (open.n >= MAX_OPEN_UNPAID_OFFERS)
+    throw conflict("You have too many offers waiting for a seller. Withdraw one or wait until one is accepted or expires.");
+  // The reference price: the new price, or the dearest listing of this phone (or the one the offer is for).
+  const ref = await one(
+    db,
+    `SELECT greatest(
+       coalesce((SELECT new_price_cents FROM products WHERE id = $1), 0),
+       coalesce((SELECT max(price_cents) FROM listings WHERE product_id = $1 AND status IN ('active', 'sold_out')), 0),
+       coalesce((SELECT price_cents FROM listings WHERE id = $2), 0)) AS cents`,
+    [productId, listingId ?? null],
+  );
+  const cap = Math.floor((ref.cents * OFFER_PRICE_CAP_PCT) / 100 / 100) * 100;
+  if (cap > 0 && unitPriceCents > cap) throw badRequest(`An offer can be at most ${cap / 100} ${config.CURRENCY} per unit for this phone.`);
+}
+
+const fulfilBody = z.object({
+  trackingNote: z.string().trim().max(300).default(""),
+  carrier: z.enum(CARRIER_KEYS as [Carrier, ...Carrier[]]).nullable().optional(),
+  trackingNumber: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/\s+/g, ""))
+    .pipe(z.string().regex(/^[A-Za-z0-9-]{4,40}$/, { error: "Check the tracking number: letters and digits only." }))
+    .nullable()
+    .optional(),
+});
+
+/** When the seller had to send or prepare the order by: paid time plus the longest dispatch time among its listings. */
+async function shipDeadline(db: Db, o: any): Promise<string | null> {
+  if (!o.paid_at) return null;
+  const r = await one(db, "SELECT coalesce(max(l.delivery_days), 3)::int AS days FROM order_items i JOIN listings l ON l.id = i.listing_id WHERE i.order_id = $1", [o.id]);
+  return new Date(new Date(o.paid_at).getTime() + Math.max(1, r.days) * 86_400_000).toISOString();
 }
 
 export async function completeOrder(db: Db, o: any) {
@@ -626,6 +751,9 @@ function orderView(o: any, role: "buyer" | "seller") {
     sellerNetCents: role === "seller" ? o.seller_net_cents : undefined,
     currency: o.currency,
     trackingNote: o.tracking_note,
+    carrier: o.carrier,
+    trackingNumber: o.tracking_number,
+    trackingUrl: trackingUrl(o.carrier, o.tracking_number),
     deliveryAddress: o.delivery_address,
     fromOffer: !!o.offer_id,
     checkoutId: o.checkout_id,

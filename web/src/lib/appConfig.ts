@@ -10,9 +10,13 @@ export type AppConfig = {
   offerPaymentHours: number;
   /** Phone-number sign-in; off until an SMS provider is set up. */
   phoneSignIn: boolean;
+  /** What the payment page offers: mada, visa_mastercard, apple_pay, stc_pay, tabby, tamara. */
+  paymentMethods: string[];
+  /** WhatsApp Business number for support (+9665…), or null when none is set. */
+  supportWhatsapp: string | null;
 };
 
-const DEFAULTS: AppConfig = { currency: "SAR", country: "SA", countryCode: "+966", sandboxPayments: true, offerPayLater: false, offerPaymentHours: 24, phoneSignIn: true };
+const DEFAULTS: AppConfig = { currency: "SAR", country: "SA", countryCode: "+966", sandboxPayments: true, offerPayLater: false, offerPaymentHours: 24, phoneSignIn: true, paymentMethods: [], supportWhatsapp: null };
 let cache: AppConfig | null = null;
 let pending: Promise<AppConfig> | null = null;
 

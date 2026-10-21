@@ -12,7 +12,7 @@ import { normalizePhone } from "../lib/phone.js";
 import { rateLimit } from "../lib/ratelimit.js";
 import { canonicalCity } from "../lib/cities.js";
 import { maskContactInfo, maskEmail, maskPhone } from "../lib/redact.js";
-import type { Locale } from "../lib/text.js";
+import { normalizeDigits, type Locale } from "../lib/text.js";
 import { SESSION_COOKIE, SESSION_DAYS, createSession, revokeSession } from "../lib/sessions.js";
 import { actorOf, localeOf, noStore, parse, requireUser } from "../http.js";
 import { randomBytes } from "node:crypto";
@@ -62,6 +62,20 @@ function isBootstrapAdmin(by: { phone?: string; email?: string }) {
   if (by.phone && config.ADMIN_PHONE) return normalizePhone(config.ADMIN_PHONE) === by.phone;
   if (by.email && config.ADMIN_EMAIL) return config.ADMIN_EMAIL.trim().toLowerCase() === by.email;
   return false;
+}
+
+async function auditBootstrap(db: Db, req: FastifyRequest, userId: string) {
+  await audit(db, { actorId: userId, actorType: "system", action: "staff.bootstrap_admin", targetType: "user", targetId: userId, ip: req.ip, requestId: req.id });
+}
+
+/** True when this account was bootstrapped before, or staff have since set its role by hand. */
+async function bootstrappedBefore(db: Db, userId: string) {
+  return !!(await one(
+    db,
+    `SELECT 1 FROM audit_log WHERE target_type = 'user' AND target_id = $1
+       AND (action = 'staff.bootstrap_admin' OR (action = 'admin.user.updated' AND details->'changes' ? 'staffRole')) LIMIT 1`,
+    [userId],
+  ));
 }
 
 const defaultName = (locale: Locale, suffix: string) => `${locale === "ar" ? "عضو" : "Member"} ${suffix}`;
@@ -156,6 +170,7 @@ export async function authRoutes(app: FastifyInstance) {
           [ph, encrypt(e164), e164.slice(-4), defaultName(locale, e164.slice(-4)), isBootstrapAdmin({ phone: e164 }) ? "admin" : null, locale],
         );
         await auditRegistered(db, req, u.id);
+        if (isBootstrapAdmin({ phone: e164 })) await auditBootstrap(db, req, u.id);
       }
       if (u.status !== "active") throw forbidden("This account is suspended. Contact support.");
       return u;
@@ -245,10 +260,12 @@ export async function authRoutes(app: FastifyInstance) {
           [eh, encrypt(body.email), name, admin ? "admin" : null, locale],
         );
         await auditRegistered(db, req, u.id);
-      } else if (admin && !u.staff_role) {
-        // ADMIN_EMAIL set after the account already existed: promote it once.
+        if (admin) await auditBootstrap(db, req, u.id);
+      } else if (admin && !u.staff_role && !(await bootstrappedBefore(db, u.id))) {
+        // ADMIN_EMAIL set after the account already existed: promote it once. An admin who later removed the role
+        // (or a previous bootstrap) is respected; it isn't granted again on the next sign-in.
         await db.query("UPDATE users SET staff_role = 'admin', updated_at = now() WHERE id = $1", [u.id]);
-        await audit(db, { actorId: u.id, actorType: "system", action: "staff.bootstrap_admin", targetType: "user", targetId: u.id, ip: req.ip, requestId: req.id });
+        await auditBootstrap(db, req, u.id);
       }
       if (u.status !== "active") throw forbidden("This account is suspended. Contact support.");
       return u;
@@ -327,11 +344,37 @@ export async function authRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  // Individuals just ask; shops add their commercial registration (10 digits) and VAT number (15 digits, 3…3),
+  // which staff check against the Ministry of Commerce and ZATCA before verifying.
   app.post("/api/me/request-seller-verification", async (req) => {
     const u = requireUser(req);
-    await tx(actorOf(req), (db) =>
-      db.query("UPDATE users SET seller_status = 'pending' WHERE id = $1 AND seller_status IN ('unverified', 'rejected')", [u.id]),
+    const body = parse(
+      z.object({
+        business: z
+          .object({
+            name: z.string().trim().min(2).max(120),
+            crNumber: z.string().transform((v) => normalizeDigits(v).replace(/\s/g, "")).pipe(z.string().regex(/^[1-7]\d{9}$/, { error: "A commercial registration number is 10 digits." })),
+            vatNumber: z
+              .string()
+              .transform((v) => normalizeDigits(v).replace(/\s/g, ""))
+              .pipe(z.string().regex(/^3\d{13}3$/, { error: "A VAT number is 15 digits, starting and ending with 3." }))
+              .nullable()
+              .optional(),
+          })
+          .nullable()
+          .optional(),
+      }),
+      req.body ?? {},
     );
+    await tx(actorOf(req), async (db) => {
+      if (body.business)
+        await db.query(
+          `INSERT INTO seller_businesses (user_id, business_name, cr_number, vat_number) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (user_id) DO UPDATE SET business_name = EXCLUDED.business_name, cr_number = EXCLUDED.cr_number, vat_number = EXCLUDED.vat_number, updated_at = now()`,
+          [u.id, body.business.name, body.business.crNumber, body.business.vatNumber ?? null],
+        );
+      await db.query("UPDATE users SET seller_status = 'pending' WHERE id = $1 AND seller_status IN ('unverified', 'rejected')", [u.id]);
+    });
     return { ok: true };
   });
 
@@ -357,7 +400,7 @@ export async function authRoutes(app: FastifyInstance) {
       if (!row?.totp_secret_enc) throw badRequest("Set up your authenticator first.");
       if (!verifyTotp(decrypt(row.totp_secret_enc), code)) throw badRequest("That code isn't right.");
       await db.query("UPDATE users SET totp_enabled = true WHERE id = $1", [u.id]);
-      await db.query("UPDATE sessions SET mfa_verified = true WHERE id = $1", [u.sessionId]);
+      await db.query("UPDATE sessions SET mfa_verified = true, mfa_verified_at = now() WHERE id = $1", [u.sessionId]);
       await audit(db, { actorId: u.id, actorType: "staff", action: "staff.mfa_verified", targetType: "user", targetId: u.id, ip: req.ip, requestId: req.id });
     });
     return { ok: true };

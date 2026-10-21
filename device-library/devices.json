@@ -1,0 +1,683 @@
+{
+  "asOf": "2026-10-14",
+  "currency": "SAR",
+  "phone": {
+    "Apple": {
+      "iPhone Duo": {
+        "storage": [256, 512, 1024, 2048],
+        "prices": { "256": 9499, "512": 10499, "1024": 12499, "2048": 15499 },
+        "source": "apple.com/sa-en, 2026-10-14",
+        "colors": [
+          { "en": "Star White", "ar": "أبيض نجمي", "hex": "#ece9e2" },
+          { "en": "Night Sky", "ar": "سماء الليل", "hex": "#23262e" }
+        ]
+      },
+      "iPhone 18 Pro Max": {
+        "storage": [256, 512, 1024, 2048],
+        "prices": { "256": 6099, "512": 7099, "1024": 9099, "2048": 12099 },
+        "source": "apple.com/sa-en, 2026-10-14",
+        "colors": [
+          { "en": "Burgundy", "ar": "عنابي", "hex": "#5e2330" },
+          { "en": "Glacier", "ar": "جليدي", "hex": "#d5e0e6" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Black", "ar": "أسود", "hex": "#2a2a2c" }
+        ]
+      },
+      "iPhone 18 Pro": {
+        "storage": [256, 512, 1024, 2048],
+        "prices": { "256": 5699, "512": 6699, "1024": 8699, "2048": 11699 },
+        "source": "apple.com/sa-en, 2026-10-14",
+        "colors": [
+          { "en": "Burgundy", "ar": "عنابي", "hex": "#5e2330" },
+          { "en": "Glacier", "ar": "جليدي", "hex": "#d5e0e6" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Black", "ar": "أسود", "hex": "#2a2a2c" }
+        ]
+      },
+      "iPhone Air": {
+        "storage": [256, 512, 1024],
+        "prices": { "256": 5199, "512": 6199, "1024": 8199 },
+        "source": "apple.com/sa-en, 2026-10-14",
+        "colors": [
+          { "en": "Sky Blue", "ar": "أزرق سماوي", "hex": "#cfe0ea" },
+          { "en": "Light Gold", "ar": "ذهبي فاتح", "hex": "#ece0c8" },
+          { "en": "Cloud White", "ar": "أبيض غيمي", "hex": "#f1f1ef" },
+          { "en": "Space Black", "ar": "أسود فلكي", "hex": "#2b2c2f" }
+        ]
+      },
+      "iPhone 17 Pro Max": {
+        "storage": [256, 512, 1024, 2048],
+        "prices": { "256": 5699 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Cosmic Orange", "ar": "برتقالي كوني", "hex": "#d7743a" },
+          { "en": "Deep Blue", "ar": "أزرق داكن", "hex": "#3a4a63" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" }
+        ]
+      },
+      "iPhone 17 Pro": {
+        "storage": [256, 512, 1024],
+        "prices": { "256": 5199 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Cosmic Orange", "ar": "برتقالي كوني", "hex": "#d7743a" },
+          { "en": "Deep Blue", "ar": "أزرق داكن", "hex": "#3a4a63" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" }
+        ]
+      },
+      "iPhone 17": {
+        "storage": [256, 512],
+        "prices": { "256": 4299, "512": 5299 },
+        "source": "apple.com/sa-en, 2026-10-14",
+        "colors": [
+          { "en": "Lavender", "ar": "لافندر", "hex": "#d9cde6" },
+          { "en": "Sage", "ar": "أخضر مريمي", "hex": "#bfcbb3" },
+          { "en": "Mist Blue", "ar": "أزرق ضبابي", "hex": "#b9cadb" },
+          { "en": "White", "ar": "أبيض", "hex": "#f2f2f0" },
+          { "en": "Black", "ar": "أسود", "hex": "#2a2a2c" }
+        ]
+      },
+      "iPhone 17e": {
+        "storage": [256, 512],
+        "prices": { "256": 3299, "512": 4299 },
+        "source": "apple.com/sa-en, 2026-10-14",
+        "colors": [
+          { "en": "Soft Pink", "ar": "وردي ناعم", "hex": "#f1d6d6" },
+          { "en": "White", "ar": "أبيض", "hex": "#f2f2f0" },
+          { "en": "Black", "ar": "أسود", "hex": "#2a2a2c" }
+        ]
+      },
+      "iPhone 16 Pro Max": {
+        "storage": [256, 512, 1024],
+        "colors": [
+          { "en": "Desert Titanium", "ar": "تيتانيوم صحراوي", "hex": "#bfa48f" },
+          { "en": "Natural Titanium", "ar": "تيتانيوم طبيعي", "hex": "#c2bcb2" },
+          { "en": "White Titanium", "ar": "تيتانيوم أبيض", "hex": "#e8e6e1" },
+          { "en": "Black Titanium", "ar": "تيتانيوم أسود", "hex": "#3b3a38" }
+        ]
+      },
+      "iPhone 16 Pro": {
+        "storage": [128, 256, 512, 1024],
+        "colors": [
+          { "en": "Desert Titanium", "ar": "تيتانيوم صحراوي", "hex": "#bfa48f" },
+          { "en": "Natural Titanium", "ar": "تيتانيوم طبيعي", "hex": "#c2bcb2" },
+          { "en": "White Titanium", "ar": "تيتانيوم أبيض", "hex": "#e8e6e1" },
+          { "en": "Black Titanium", "ar": "تيتانيوم أسود", "hex": "#3b3a38" }
+        ]
+      },
+      "iPhone 16 Plus": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Ultramarine", "ar": "أزرق لازوردي", "hex": "#5b6fd6" },
+          { "en": "Teal", "ar": "أزرق مخضر", "hex": "#7fb5b0" },
+          { "en": "Pink", "ar": "وردي", "hex": "#f0bfd0" },
+          { "en": "White", "ar": "أبيض", "hex": "#f2f2f0" },
+          { "en": "Black", "ar": "أسود", "hex": "#2a2a2c" }
+        ]
+      },
+      "iPhone 16": {
+        "storage": [128, 256, 512],
+        "prices": { "128": 3799 },
+        "source": "apple.com/sa-en, 2026-10-14",
+        "colors": [
+          { "en": "Ultramarine", "ar": "أزرق لازوردي", "hex": "#5b6fd6" },
+          { "en": "Teal", "ar": "أزرق مخضر", "hex": "#7fb5b0" },
+          { "en": "Pink", "ar": "وردي", "hex": "#f0bfd0" },
+          { "en": "White", "ar": "أبيض", "hex": "#f2f2f0" },
+          { "en": "Black", "ar": "أسود", "hex": "#2a2a2c" }
+        ]
+      },
+      "iPhone 16e": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "White", "ar": "أبيض", "hex": "#f2f2f0" },
+          { "en": "Black", "ar": "أسود", "hex": "#2a2a2c" }
+        ]
+      },
+      "iPhone 15 Pro Max": {
+        "storage": [256, 512, 1024],
+        "colors": [
+          { "en": "Natural Titanium", "ar": "تيتانيوم طبيعي", "hex": "#a9a49b" },
+          { "en": "Blue Titanium", "ar": "تيتانيوم أزرق", "hex": "#3f4a5a" },
+          { "en": "White Titanium", "ar": "تيتانيوم أبيض", "hex": "#e8e6e1" },
+          { "en": "Black Titanium", "ar": "تيتانيوم أسود", "hex": "#3b3a38" }
+        ]
+      },
+      "iPhone 15 Pro": {
+        "storage": [128, 256, 512, 1024],
+        "colors": [
+          { "en": "Natural Titanium", "ar": "تيتانيوم طبيعي", "hex": "#a9a49b" },
+          { "en": "Blue Titanium", "ar": "تيتانيوم أزرق", "hex": "#3f4a5a" },
+          { "en": "White Titanium", "ar": "تيتانيوم أبيض", "hex": "#e8e6e1" },
+          { "en": "Black Titanium", "ar": "تيتانيوم أسود", "hex": "#3b3a38" }
+        ]
+      },
+      "iPhone 15 Plus": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Pink", "ar": "وردي", "hex": "#f0cfd3" },
+          { "en": "Yellow", "ar": "أصفر", "hex": "#f3ecc6" },
+          { "en": "Green", "ar": "أخضر", "hex": "#d3e0cc" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#cdd9e2" },
+          { "en": "Black", "ar": "أسود", "hex": "#35383c" }
+        ]
+      },
+      "iPhone 15": {
+        "storage": [128, 256, 512],
+        "prices": { "128": 3279 },
+        "source": "jarir.com, 2026-10-14",
+        "colors": [
+          { "en": "Pink", "ar": "وردي", "hex": "#f0cfd3" },
+          { "en": "Yellow", "ar": "أصفر", "hex": "#f3ecc6" },
+          { "en": "Green", "ar": "أخضر", "hex": "#d3e0cc" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#cdd9e2" },
+          { "en": "Black", "ar": "أسود", "hex": "#35383c" }
+        ]
+      },
+      "iPhone 14 Pro Max": {
+        "storage": [128, 256, 512, 1024],
+        "colors": [
+          { "en": "Deep Purple", "ar": "بنفسجي داكن", "hex": "#4a3f55" },
+          { "en": "Gold", "ar": "ذهبي", "hex": "#f1e5cf" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Space Black", "ar": "أسود فلكي", "hex": "#2e2d2f" }
+        ]
+      },
+      "iPhone 14 Pro": {
+        "storage": [128, 256, 512, 1024],
+        "colors": [
+          { "en": "Deep Purple", "ar": "بنفسجي داكن", "hex": "#4a3f55" },
+          { "en": "Gold", "ar": "ذهبي", "hex": "#f1e5cf" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Space Black", "ar": "أسود فلكي", "hex": "#2e2d2f" }
+        ]
+      },
+      "iPhone 14 Plus": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Midnight", "ar": "منتصف الليل", "hex": "#2e3239" },
+          { "en": "Starlight", "ar": "ضوء النجوم", "hex": "#f0e9dd" },
+          { "en": "Purple", "ar": "بنفسجي", "hex": "#d8cfe3" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#a7c1d9" },
+          { "en": "Yellow", "ar": "أصفر", "hex": "#f6e08a" },
+          { "en": "(PRODUCT)RED", "ar": "أحمر (PRODUCT)RED", "hex": "#b0182c" }
+        ]
+      },
+      "iPhone 14": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Midnight", "ar": "منتصف الليل", "hex": "#2e3239" },
+          { "en": "Starlight", "ar": "ضوء النجوم", "hex": "#f0e9dd" },
+          { "en": "Purple", "ar": "بنفسجي", "hex": "#d8cfe3" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#a7c1d9" },
+          { "en": "Yellow", "ar": "أصفر", "hex": "#f6e08a" },
+          { "en": "(PRODUCT)RED", "ar": "أحمر (PRODUCT)RED", "hex": "#b0182c" }
+        ]
+      },
+      "iPhone 13 Pro Max": {
+        "storage": [128, 256, 512, 1024],
+        "colors": [
+          { "en": "Graphite", "ar": "رمادي جرافيتي", "hex": "#55565a" },
+          { "en": "Gold", "ar": "ذهبي", "hex": "#f1e5cf" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Sierra Blue", "ar": "أزرق سييرا", "hex": "#a7c1d9" },
+          { "en": "Alpine Green", "ar": "أخضر جبلي", "hex": "#576856" }
+        ]
+      },
+      "iPhone 13 Pro": {
+        "storage": [128, 256, 512, 1024],
+        "colors": [
+          { "en": "Graphite", "ar": "رمادي جرافيتي", "hex": "#55565a" },
+          { "en": "Gold", "ar": "ذهبي", "hex": "#f1e5cf" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Sierra Blue", "ar": "أزرق سييرا", "hex": "#a7c1d9" },
+          { "en": "Alpine Green", "ar": "أخضر جبلي", "hex": "#576856" }
+        ]
+      },
+      "iPhone 13": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Midnight", "ar": "منتصف الليل", "hex": "#2e3239" },
+          { "en": "Starlight", "ar": "ضوء النجوم", "hex": "#f0e9dd" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#2b4c7e" },
+          { "en": "Pink", "ar": "وردي", "hex": "#f3d6d8" },
+          { "en": "Green", "ar": "أخضر", "hex": "#394c3f" },
+          { "en": "(PRODUCT)RED", "ar": "أحمر (PRODUCT)RED", "hex": "#9e1b2c" }
+        ]
+      },
+      "iPhone 13 mini": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Midnight", "ar": "منتصف الليل", "hex": "#2e3239" },
+          { "en": "Starlight", "ar": "ضوء النجوم", "hex": "#f0e9dd" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#2b4c7e" },
+          { "en": "Pink", "ar": "وردي", "hex": "#f3d6d8" },
+          { "en": "Green", "ar": "أخضر", "hex": "#394c3f" },
+          { "en": "(PRODUCT)RED", "ar": "أحمر (PRODUCT)RED", "hex": "#9e1b2c" }
+        ]
+      },
+      "iPhone 12 Pro Max": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Graphite", "ar": "رمادي جرافيتي", "hex": "#55565a" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Gold", "ar": "ذهبي", "hex": "#f1e5cf" },
+          { "en": "Pacific Blue", "ar": "أزرق باسيفيكي", "hex": "#2f4a5f" }
+        ]
+      },
+      "iPhone 12 Pro": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Graphite", "ar": "رمادي جرافيتي", "hex": "#55565a" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Gold", "ar": "ذهبي", "hex": "#f1e5cf" },
+          { "en": "Pacific Blue", "ar": "أزرق باسيفيكي", "hex": "#2f4a5f" }
+        ]
+      },
+      "iPhone 12": {
+        "storage": [64, 128, 256],
+        "colors": [
+          { "en": "Black", "ar": "أسود", "hex": "#25262a" },
+          { "en": "White", "ar": "أبيض", "hex": "#e9e9eb" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#1f3b5c" },
+          { "en": "Green", "ar": "أخضر", "hex": "#cfe3d0" },
+          { "en": "Purple", "ar": "بنفسجي", "hex": "#cbc3df" },
+          { "en": "(PRODUCT)RED", "ar": "أحمر (PRODUCT)RED", "hex": "#b0182c" }
+        ]
+      },
+      "iPhone 12 mini": {
+        "storage": [64, 128, 256],
+        "colors": [
+          { "en": "Black", "ar": "أسود", "hex": "#25262a" },
+          { "en": "White", "ar": "أبيض", "hex": "#e9e9eb" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#1f3b5c" },
+          { "en": "Green", "ar": "أخضر", "hex": "#cfe3d0" },
+          { "en": "Purple", "ar": "بنفسجي", "hex": "#cbc3df" },
+          { "en": "(PRODUCT)RED", "ar": "أحمر (PRODUCT)RED", "hex": "#b0182c" }
+        ]
+      },
+      "iPhone 11 Pro Max": {
+        "storage": [64, 256, 512],
+        "colors": [
+          { "en": "Midnight Green", "ar": "أخضر ليلي", "hex": "#4e5851" },
+          { "en": "Space Gray", "ar": "رمادي فلكي", "hex": "#55565a" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Gold", "ar": "ذهبي", "hex": "#f1e5cf" }
+        ]
+      },
+      "iPhone 11 Pro": {
+        "storage": [64, 256, 512],
+        "colors": [
+          { "en": "Midnight Green", "ar": "أخضر ليلي", "hex": "#4e5851" },
+          { "en": "Space Gray", "ar": "رمادي فلكي", "hex": "#55565a" },
+          { "en": "Silver", "ar": "فضي", "hex": "#e3e4e6" },
+          { "en": "Gold", "ar": "ذهبي", "hex": "#f1e5cf" }
+        ]
+      },
+      "iPhone 11": {
+        "storage": [64, 128, 256],
+        "colors": [
+          { "en": "Black", "ar": "أسود", "hex": "#25262a" },
+          { "en": "White", "ar": "أبيض", "hex": "#f2f2f0" },
+          { "en": "Purple", "ar": "بنفسجي", "hex": "#c9b8de" },
+          { "en": "Green", "ar": "أخضر", "hex": "#cfe3d0" },
+          { "en": "Yellow", "ar": "أصفر", "hex": "#f8ea9a" },
+          { "en": "(PRODUCT)RED", "ar": "أحمر (PRODUCT)RED", "hex": "#b0182c" }
+        ]
+      },
+      "iPhone SE (2022)": {
+        "storage": [64, 128, 256],
+        "colors": [
+          { "en": "Midnight", "ar": "منتصف الليل", "hex": "#2e3239" },
+          { "en": "Starlight", "ar": "ضوء النجوم", "hex": "#f0e9dd" },
+          { "en": "(PRODUCT)RED", "ar": "أحمر (PRODUCT)RED", "hex": "#9e1b2c" }
+        ]
+      }
+    },
+    "Samsung": {
+      "Galaxy S26 Ultra": {
+        "storage": [256, 512, 1024],
+        "prices": { "256": 5899 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Cobalt Violet", "ar": "بنفسجي كوبالت", "hex": "#4d4a6e" },
+          { "en": "Sky Blue", "ar": "أزرق سماوي", "hex": "#bcd3e3" },
+          { "en": "Black", "ar": "أسود", "hex": "#26272a" },
+          { "en": "White", "ar": "أبيض", "hex": "#eeeeec" },
+          { "en": "Silver Shadow", "ar": "فضي ظلي", "hex": "#c8cacd" },
+          { "en": "Pink Gold", "ar": "ذهبي وردي", "hex": "#e9cfc3" }
+        ]
+      },
+      "Galaxy S26+": {
+        "storage": [256, 512],
+        "prices": { "256": 4549 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Cobalt Violet", "ar": "بنفسجي كوبالت", "hex": "#4d4a6e" },
+          { "en": "Sky Blue", "ar": "أزرق سماوي", "hex": "#bcd3e3" },
+          { "en": "Black", "ar": "أسود", "hex": "#26272a" },
+          { "en": "White", "ar": "أبيض", "hex": "#eeeeec" }
+        ]
+      },
+      "Galaxy S26": {
+        "storage": [256, 512],
+        "prices": { "256": 3999 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Cobalt Violet", "ar": "بنفسجي كوبالت", "hex": "#4d4a6e" },
+          { "en": "Sky Blue", "ar": "أزرق سماوي", "hex": "#bcd3e3" },
+          { "en": "Black", "ar": "أسود", "hex": "#26272a" },
+          { "en": "White", "ar": "أبيض", "hex": "#eeeeec" }
+        ]
+      },
+      "Galaxy S25 Ultra": {
+        "storage": [256, 512, 1024],
+        "prices": { "256": 5399 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Titanium Silverblue", "ar": "تيتانيوم أزرق فضي", "hex": "#a9b6c4" },
+          { "en": "Titanium Black", "ar": "تيتانيوم أسود", "hex": "#2c2d30" },
+          { "en": "Titanium Gray", "ar": "تيتانيوم رمادي", "hex": "#8b8a86" },
+          { "en": "Titanium Whitesilver", "ar": "تيتانيوم أبيض فضي", "hex": "#e4e4e2" }
+        ]
+      },
+      "Galaxy S25 Edge": {
+        "storage": [256, 512],
+        "prices": { "256": 4499 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Titanium Silver", "ar": "تيتانيوم فضي", "hex": "#c9cbcd" },
+          { "en": "Titanium Jetblack", "ar": "تيتانيوم أسود فاحم", "hex": "#26272a" },
+          { "en": "Titanium Icyblue", "ar": "تيتانيوم أزرق جليدي", "hex": "#c3d5e2" }
+        ]
+      },
+      "Galaxy S25": {
+        "storage": [128, 256, 512],
+        "prices": { "256": 3639 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Navy", "ar": "كحلي", "hex": "#2c3550" },
+          { "en": "Icyblue", "ar": "أزرق جليدي", "hex": "#c3d5e2" },
+          { "en": "Mint", "ar": "نعناعي", "hex": "#cfe5d6" },
+          { "en": "Silver Shadow", "ar": "فضي ظلي", "hex": "#c8cacd" }
+        ]
+      },
+      "Galaxy S25 FE": {
+        "storage": [128, 256, 512],
+        "prices": { "256": 2849 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Navy", "ar": "كحلي", "hex": "#2c3550" },
+          { "en": "Icyblue", "ar": "أزرق جليدي", "hex": "#c3d5e2" },
+          { "en": "Jetblack", "ar": "أسود فاحم", "hex": "#26272a" },
+          { "en": "White", "ar": "أبيض", "hex": "#eeeeec" }
+        ]
+      },
+      "Galaxy S24 Ultra": {
+        "storage": [256, 512, 1024],
+        "colors": [
+          { "en": "Titanium Black", "ar": "تيتانيوم أسود", "hex": "#2c2d30" },
+          { "en": "Titanium Gray", "ar": "تيتانيوم رمادي", "hex": "#8b8a86" },
+          { "en": "Titanium Violet", "ar": "تيتانيوم بنفسجي", "hex": "#4d4559" },
+          { "en": "Titanium Yellow", "ar": "تيتانيوم أصفر", "hex": "#e9dfb8" },
+          { "en": "Titanium Blue", "ar": "تيتانيوم أزرق", "hex": "#3d5470" },
+          { "en": "Titanium Green", "ar": "تيتانيوم أخضر", "hex": "#4e5e4f" },
+          { "en": "Titanium Orange", "ar": "تيتانيوم برتقالي", "hex": "#d98b5f" }
+        ]
+      },
+      "Galaxy S24": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Onyx Black", "ar": "أسود أونيكس", "hex": "#26272a" },
+          { "en": "Marble Grey", "ar": "رمادي رخامي", "hex": "#c6c7c8" },
+          { "en": "Cobalt Violet", "ar": "بنفسجي كوبالت", "hex": "#5b4e7a" },
+          { "en": "Amber Yellow", "ar": "أصفر كهرماني", "hex": "#f1df9e" },
+          { "en": "Jade Green", "ar": "أخضر يشمي", "hex": "#b9d3c2" },
+          { "en": "Sapphire Blue", "ar": "أزرق ياقوتي", "hex": "#3a5a8c" },
+          { "en": "Sandstone Orange", "ar": "برتقالي رملي", "hex": "#e0a37c" }
+        ]
+      },
+      "Galaxy S23 Ultra": {
+        "storage": [256, 512, 1024],
+        "colors": [
+          { "en": "Phantom Black", "ar": "أسود فانتوم", "hex": "#2b2b2e" },
+          { "en": "Cream", "ar": "كريمي", "hex": "#ece5d6" },
+          { "en": "Green", "ar": "أخضر", "hex": "#3f4f43" },
+          { "en": "Lavender", "ar": "لافندر", "hex": "#d4c8e2" },
+          { "en": "Graphite", "ar": "رمادي جرافيتي", "hex": "#55565a" },
+          { "en": "Sky Blue", "ar": "أزرق سماوي", "hex": "#bcd3e3" },
+          { "en": "Lime", "ar": "ليموني", "hex": "#e3eab0" },
+          { "en": "Red", "ar": "أحمر", "hex": "#8c2a2e" }
+        ]
+      },
+      "Galaxy S23": {
+        "storage": [128, 256, 512],
+        "colors": [
+          { "en": "Phantom Black", "ar": "أسود فانتوم", "hex": "#2b2b2e" },
+          { "en": "Cream", "ar": "كريمي", "hex": "#ece5d6" },
+          { "en": "Green", "ar": "أخضر", "hex": "#3f4f43" },
+          { "en": "Lavender", "ar": "لافندر", "hex": "#d4c8e2" },
+          { "en": "Graphite", "ar": "رمادي جرافيتي", "hex": "#55565a" },
+          { "en": "Lime", "ar": "ليموني", "hex": "#e3eab0" }
+        ]
+      },
+      "Galaxy S21": {
+        "storage": [128, 256],
+        "colors": [
+          { "en": "Phantom Gray", "ar": "رمادي فانتوم", "hex": "#3c3c46" },
+          { "en": "Phantom White", "ar": "أبيض فانتوم", "hex": "#ecebe8" },
+          { "en": "Phantom Violet", "ar": "بنفسجي فانتوم", "hex": "#b7a7cf" },
+          { "en": "Phantom Pink", "ar": "وردي فانتوم", "hex": "#ecc9c8" }
+        ]
+      },
+      "Galaxy Z Fold8 Ultra": {
+        "storage": [512, 1024],
+        "prices": { "512": 8999 },
+        "source": "samsung.com/sa_en, 2026-10-14"
+      },
+      "Galaxy Z Fold8": {
+        "storage": [256, 512, 1024],
+        "prices": { "256": 8199 },
+        "source": "samsung.com/sa_en, 2026-10-14"
+      },
+      "Galaxy Z Flip8": {
+        "storage": [256, 512]
+      },
+      "Galaxy Z Fold7": {
+        "storage": [256, 512, 1024],
+        "prices": { "256": 7699 },
+        "source": "jarir.com regular price, 2026-10-14",
+        "colors": [
+          { "en": "Blue Shadow", "ar": "أزرق ظلي", "hex": "#3d4c63" },
+          { "en": "Silver Shadow", "ar": "فضي ظلي", "hex": "#c8cacd" },
+          { "en": "Jetblack", "ar": "أسود فاحم", "hex": "#26272a" },
+          { "en": "Mint", "ar": "نعناعي", "hex": "#cfe5d6" }
+        ]
+      },
+      "Galaxy Z Flip7": {
+        "storage": [256, 512],
+        "colors": [
+          { "en": "Blue Shadow", "ar": "أزرق ظلي", "hex": "#3d4c63" },
+          { "en": "Jetblack", "ar": "أسود فاحم", "hex": "#26272a" },
+          { "en": "Coralred", "ar": "أحمر مرجاني", "hex": "#d0574f" },
+          { "en": "Mint", "ar": "نعناعي", "hex": "#cfe5d6" }
+        ]
+      },
+      "Galaxy Z Fold5": {
+        "storage": [256, 512, 1024],
+        "colors": [
+          { "en": "Icy Blue", "ar": "أزرق جليدي", "hex": "#b7c7d6" },
+          { "en": "Phantom Black", "ar": "أسود فانتوم", "hex": "#2b2b2e" },
+          { "en": "Cream", "ar": "كريمي", "hex": "#ece5d6" },
+          { "en": "Gray", "ar": "رمادي", "hex": "#8e8f91" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#3a5a8c" }
+        ]
+      },
+      "Galaxy Z Flip5": {
+        "storage": [256, 512],
+        "colors": [
+          { "en": "Mint", "ar": "نعناعي", "hex": "#cfe5d6" },
+          { "en": "Graphite", "ar": "رمادي جرافيتي", "hex": "#55565a" },
+          { "en": "Cream", "ar": "كريمي", "hex": "#ece5d6" },
+          { "en": "Lavender", "ar": "لافندر", "hex": "#d4c8e2" },
+          { "en": "Gray", "ar": "رمادي", "hex": "#8e8f91" },
+          { "en": "Blue", "ar": "أزرق", "hex": "#3a5a8c" },
+          { "en": "Green", "ar": "أخضر", "hex": "#4e6b54" },
+          { "en": "Yellow", "ar": "أصفر", "hex": "#f1e3a0" }
+        ]
+      },
+      "Galaxy A57": {
+        "storage": [128, 256],
+        "prices": { "128": 1649 },
+        "source": "jarir.com regular price, 2026-10-14"
+      },
+      "Galaxy A37": {
+        "storage": [128, 256],
+        "prices": { "128": 1429 },
+        "source": "jarir.com regular price, 2026-10-14"
+      },
+      "Galaxy A27": {
+        "storage": [128, 256],
+        "prices": { "128": 1149 },
+        "source": "jarir.com regular price, 2026-10-14"
+      },
+      "Galaxy A17": {
+        "storage": [128, 256],
+        "prices": { "128": 879 },
+        "source": "jarir.com regular price, 2026-10-14"
+      },
+      "Galaxy A55": {
+        "storage": [128, 256],
+        "colors": [
+          { "en": "Awesome Navy", "ar": "كحلي", "hex": "#2c3550" },
+          { "en": "Awesome Iceblue", "ar": "أزرق جليدي", "hex": "#c4d8e6" },
+          { "en": "Awesome Lilac", "ar": "ليلكي", "hex": "#d6cbe6" },
+          { "en": "Awesome Lemon", "ar": "ليموني", "hex": "#f0eab2" }
+        ]
+      },
+      "Galaxy A35": {
+        "storage": [128, 256],
+        "colors": [
+          { "en": "Awesome Navy", "ar": "كحلي", "hex": "#2c3550" },
+          { "en": "Awesome Iceblue", "ar": "أزرق جليدي", "hex": "#c4d8e6" },
+          { "en": "Awesome Lilac", "ar": "ليلكي", "hex": "#d6cbe6" },
+          { "en": "Awesome Lemon", "ar": "ليموني", "hex": "#f0eab2" }
+        ]
+      }
+    },
+    "Google": {
+      "Pixel 10 Pro": {
+        "storage": [128, 256, 512, 1024],
+        "colors": [
+          { "en": "Obsidian", "ar": "أسود سبجي", "hex": "#2a2b2e" },
+          { "en": "Porcelain", "ar": "خزفي", "hex": "#ece6dc" },
+          { "en": "Moonstone", "ar": "حجر القمر", "hex": "#8d97a3" },
+          { "en": "Jade", "ar": "يشمي", "hex": "#c9dccd" }
+        ]
+      },
+      "Pixel 10": {
+        "storage": [128, 256],
+        "colors": [
+          { "en": "Obsidian", "ar": "أسود سبجي", "hex": "#2a2b2e" },
+          { "en": "Frost", "ar": "صقيعي", "hex": "#d8e2ea" },
+          { "en": "Indigo", "ar": "نيلي", "hex": "#3b4a8a" },
+          { "en": "Lemongrass", "ar": "عشب الليمون", "hex": "#dfe7a6" }
+        ]
+      },
+      "Pixel 8 Pro": {
+        "storage": [128, 256, 512, 1024],
+        "colors": [
+          { "en": "Obsidian", "ar": "أسود سبجي", "hex": "#2a2b2e" },
+          { "en": "Porcelain", "ar": "خزفي", "hex": "#ece6dc" },
+          { "en": "Bay", "ar": "أزرق خليجي", "hex": "#8fb6d9" },
+          { "en": "Mint", "ar": "نعناعي", "hex": "#cfe5d6" }
+        ]
+      },
+      "Pixel 8": {
+        "storage": [128, 256],
+        "colors": [
+          { "en": "Obsidian", "ar": "أسود سبجي", "hex": "#2a2b2e" },
+          { "en": "Hazel", "ar": "بندقي", "hex": "#8e9285" },
+          { "en": "Rose", "ar": "وردي", "hex": "#ecc9c8" },
+          { "en": "Mint", "ar": "نعناعي", "hex": "#cfe5d6" }
+        ]
+      },
+      "Pixel 7a": {
+        "storage": [128],
+        "colors": [
+          { "en": "Charcoal", "ar": "فحمي", "hex": "#3a3b3e" },
+          { "en": "Snow", "ar": "ثلجي", "hex": "#e4e0d6" },
+          { "en": "Sea", "ar": "بحري", "hex": "#a9c4d6" },
+          { "en": "Coral", "ar": "مرجاني", "hex": "#e6a490" }
+        ]
+      },
+      "Pixel 7": {
+        "storage": [128, 256],
+        "colors": [
+          { "en": "Obsidian", "ar": "أسود سبجي", "hex": "#2a2b2e" },
+          { "en": "Snow", "ar": "ثلجي", "hex": "#e4e0d6" },
+          { "en": "Lemongrass", "ar": "عشب الليمون", "hex": "#dfe7a6" }
+        ]
+      }
+    },
+    "OnePlus": {
+      "OnePlus 12": {
+        "storage": [256, 512],
+        "colors": [
+          { "en": "Silky Black", "ar": "أسود حريري", "hex": "#2a2b2e" },
+          { "en": "Flowy Emerald", "ar": "أخضر زمردي", "hex": "#2f5e4e" },
+          { "en": "Glacial White", "ar": "أبيض جليدي", "hex": "#eceeef" }
+        ]
+      },
+      "OnePlus 11": {
+        "storage": [128, 256],
+        "colors": [
+          { "en": "Titan Black", "ar": "أسود تايتن", "hex": "#2a2b2e" },
+          { "en": "Eternal Green", "ar": "أخضر أبدي", "hex": "#2f5e4e" }
+        ]
+      }
+    },
+    "Xiaomi": {
+      "Xiaomi 14": {
+        "storage": [256, 512],
+        "colors": [
+          { "en": "Black", "ar": "أسود", "hex": "#26272a" },
+          { "en": "White", "ar": "أبيض", "hex": "#eeeeec" },
+          { "en": "Jade Green", "ar": "أخضر يشمي", "hex": "#6c8f7e" }
+        ]
+      },
+      "Xiaomi 13T Pro": {
+        "storage": [256, 512, 1024],
+        "colors": [
+          { "en": "Black", "ar": "أسود", "hex": "#26272a" },
+          { "en": "Meadow Green", "ar": "أخضر مرجي", "hex": "#7f9a7a" },
+          { "en": "Alpine Blue", "ar": "أزرق جبلي", "hex": "#5d7fa3" }
+        ]
+      },
+      "Redmi Note 13 Pro": {
+        "storage": [128, 256, 512]
+      }
+    },
+    "Huawei": {
+      "P60 Pro": {
+        "storage": [256, 512],
+        "colors": [
+          { "en": "Rococo Pearl", "ar": "لؤلؤي روكوكو", "hex": "#ece6dc" },
+          { "en": "Black", "ar": "أسود", "hex": "#26272a" }
+        ]
+      },
+      "nova 12": {
+        "storage": [256, 512]
+      }
+    },
+    "Honor": {
+      "Magic6 Pro": {
+        "storage": [512],
+        "colors": [
+          { "en": "Black", "ar": "أسود", "hex": "#26272a" },
+          { "en": "Epi Green", "ar": "أخضر", "hex": "#6b8a6f" }
+        ]
+      }
+    }
+  }
+}

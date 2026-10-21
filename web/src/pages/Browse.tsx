@@ -18,6 +18,7 @@ type Facets = {
   categories?: (Named & { key: string })[];
   brands: (Named & { brand: string })[];
   storages: { gb: number; count: number }[];
+  colors?: { name: string; count: number; ar: string | null; hex: string | null }[];
   /** Brand → series ("iPhone 16") → models ("iPhone 16 Pro Max"). */
   models?: { brand: string; series: SeriesFacet[] }[];
 };
@@ -82,12 +83,18 @@ export function Browse() {
   const series = list(params.get("series"));
   const models = list(params.get("model"));
   const storages = list(params.get("storage"));
+  const colorsOn = list(params.get("color"));
   const label = (n: Named) => (locale === "ar" ? n.labelAr : n.labelEn);
 
   // Every filter in force, including those read from the search text, each removable on its own.
   // Removing one turns the rest of the interpretation into explicit filters, so it isn't re-read from the text.
   const chips: { key: string; label: string; clear: Patch }[] = [];
   for (const s of storages) chips.push({ key: `s-${s}`, label: `${s} GB`, clear: { storage: storages.filter((x) => x !== s).join(",") || null } });
+  for (const c of colorsOn) {
+    const info = data?.facets.colors?.find((x) => x.name.toLowerCase() === c.toLowerCase());
+    chips.push({ key: `c-${c}`, label: (locale === "ar" && info?.ar) || c, clear: { color: colorsOn.filter((x) => x !== c).join(",") || null } });
+  }
+  if (params.get("warranty")) chips.push({ key: "w", label: t("filters.warranty"), clear: { warranty: null } });
   if (f?.maxPriceCents) chips.push({ key: "max", label: t("browse.upTo", { p: money(f.maxPriceCents, currency) }), clear: { maxPrice: null } });
   if (f?.minPriceCents) chips.push({ key: "min", label: t("browse.from", { p: money(f.minPriceCents, currency) }), clear: { minPrice: null } });
   if (f?.minCondition) chips.push({ key: "cond", label: t("cond.atLeast", { c: t(`cond.${f.minCondition}` as MessageKey) }), clear: { minCondition: null } });
@@ -352,7 +359,7 @@ function DemandBoard() {
 }
 
 function Filters({ facets, params, set, toggleStorage, onClear, activeCount }: { facets: Facets; params: URLSearchParams; set: (p: Patch) => void; toggleStorage: (v: string) => void; onClear: () => void; activeCount: number }) {
-  const { t, money } = useI18n();
+  const { t, money, locale } = useI18n();
   const { currency } = useAppConfig();
   const storages = list(params.get("storage"));
   const minCondition = params.get("minCondition");
@@ -402,6 +409,24 @@ function Filters({ facets, params, set, toggleStorage, onClear, activeCount }: {
         </fieldset>
       )}
 
+      {(facets.colors?.length ?? 0) > 0 && (
+        <fieldset className="filter-group">
+          <legend>{t("filters.color")}</legend>
+          {facets.colors!.map((c) => {
+            const on = list(params.get("color")).some((x) => x.toLowerCase() === c.name.toLowerCase());
+            const cur = list(params.get("color"));
+            return (
+              <label key={c.name} className="check-row">
+                <input type="checkbox" checked={on} onChange={() => set({ color: (on ? cur.filter((x) => x.toLowerCase() !== c.name.toLowerCase()) : [...cur, c.name]).join(",") || null })} />
+                {c.hex && <span className="swatch" style={{ background: c.hex }} aria-hidden="true" />}
+                <span dir="auto">{(locale === "ar" && c.ar) || c.name}</span>
+                <span className="count">{c.count}</span>
+              </label>
+            );
+          })}
+        </fieldset>
+      )}
+
       <fieldset className="filter-group">
         <legend>{t("filters.price")}</legend>
         <div className="chip-grid">
@@ -428,6 +453,14 @@ function Filters({ facets, params, set, toggleStorage, onClear, activeCount }: {
             <span>{d === "any" ? t("filters.any") : t(d === "delivery" ? "browse.delivery" : "browse.pickup")}</span>
           </label>
         ))}
+      </fieldset>
+
+      <fieldset className="filter-group">
+        <legend>{t("warranty.title")}</legend>
+        <label className="check-row">
+          <input type="checkbox" checked={!!params.get("warranty")} onChange={(e) => set({ warranty: e.target.checked ? "1" : null })} />
+          <span>{t("filters.warranty")}</span>
+        </label>
       </fieldset>
 
       {activeCount > 0 && <button className="link clear" onClick={onClear}>{t("filters.clear")}</button>}

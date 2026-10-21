@@ -19,15 +19,19 @@
     "db:up": "docker compose up -d db",
     "migrate": "npm run migrate -w server",
     "seed": "npm run seed -w server",
+    "seed:photos": "npm run seed -w server -- --refresh-photos",
     "up": "docker compose --profile app up -d --build",
     "up:public": "docker compose --profile app --profile tunnel up -d --build",
     "down": "docker compose --profile app --profile tunnel down",
     "seed:docker": "docker compose --profile app exec api node dist/seed.js",
+    "seed:photos:docker": "docker compose --profile app exec api node dist/seed.js --refresh-photos",
     "logs": "docker compose --profile app --profile tunnel logs -f --tail=100",
     "backup": "node scripts/backup.mjs",
     "restore": "node scripts/restore.mjs",
     "restore:verify": "node scripts/restore-verify.mjs",
-    "screenshots": "npm run screenshots -w server"
+    "screenshots": "npm run screenshots -w server",
+    "device-folders": "node scripts/device-folders.mjs",
+    "paylink:check": "npm run paylink:check -w server --"
   },
   "devDependencies": {
     "concurrently": "^10.0.6"

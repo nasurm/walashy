@@ -5,9 +5,11 @@
  *   v2: phones-only catalog (laptops paused), ~40 phones across shops and private sellers, the same
  *       model from several sellers, new (retail) prices, buyer offers on many phones, completed
  *       orders with reviews so sellers have ratings.
+ *   v3: current models (iPhone 17/Air/18 Pro, Galaxy S25/S26, Z Fold7) with the maker's colours and warranties;
+ *       new prices come from device-library/devices.json.
  * Never run against production.
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
 import { setSandboxDeliverer, SandboxPaymentProvider, sandboxPageAction } from "./adapters/payments/sandbox.js";
@@ -20,13 +22,16 @@ import { normalizePhone } from "./lib/phone.js";
 import { applyPaymentEvent } from "./modules/commerce.js";
 import { PHOTO_VIEWS, buildTitle, productSlug, storageGb, type Specs } from "./modules/listing-rules.js";
 import { syncCatalog } from "./lib/taxonomy.js";
+import { deviceImages, libraryPriceCents, syncLibraryPrices, viewOfImage } from "./lib/device-library.js";
 
 if (config.NODE_ENV === "production") {
   console.error("Refusing to seed a production database.");
   process.exit(1);
 }
 
-const SEED_VERSION = 2;
+const SEED_VERSION = 3;
+// --refresh-photos: redo the seeded listings' photos (picks up pictures added to device-library/images).
+const refreshPhotos = process.argv.includes("--refresh-photos");
 
 // Demo numbers use the reserved-looking +966 50 000 xxxx range. In development no SMS is sent:
 // the code is shown on the sign-in screen.
@@ -79,6 +84,14 @@ const LOOKS: Record<string, Look> = {
   "nova 12": { camera: "circle", front: "hole" },
   "OnePlus 12": { camera: "circle", front: "hole" },
   "Magic6 Pro": { camera: "circle", front: "hole" },
+  "iPhone 18 Pro Max": { camera: "ip3", front: "island" },
+  "iPhone 18 Pro": { camera: "ip3", front: "island" },
+  "iPhone 17 Pro Max": { camera: "ip3", front: "island" },
+  "iPhone 17 Pro": { camera: "ip3", front: "island" },
+  "iPhone Air": { camera: "ip1", front: "island" },
+  "iPhone 17": { camera: "ip2", front: "island" },
+  "iPhone 17e": { camera: "ip1", front: "notch" },
+  "Galaxy Z Fold7": { camera: "fold", front: "hole" },
 };
 const lookFor = (brand: string, model: string): Look =>
   LOOKS[model] ?? (brand === "Samsung" ? { camera: "galaxy", front: "hole" } : brand === "Xiaomi" || brand === "OnePlus" ? { camera: "square", front: "hole" } : { camera: "ip2", front: "notch" });
@@ -101,23 +114,9 @@ type L = {
   color: string;
   ai?: boolean;
   soldOut?: boolean;
+  /** months: the shop's own warranty; untilDays: the maker's warranty still running for this many days. */
+  warranty?: { months: number; untilDays?: number };
 };
-
-// Current new (retail) price in Saudi Arabia, SAR, per model and storage. Used to show savings.
-const NEW_PRICES: Record<string, number> = {
-  "Apple iPhone 16 Pro Max 256": 5599, "Apple iPhone 16 Pro Max 512": 6599, "Apple iPhone 16 Pro 128": 4599, "Apple iPhone 16 128": 3699,
-  "Apple iPhone 15 Pro Max 256": 5099, "Apple iPhone 15 Pro 256": 4699, "Apple iPhone 15 128": 3399, "Apple iPhone 14 Pro 128": 4199,
-  "Apple iPhone 14 128": 2999, "Apple iPhone 13 128": 2699, "Apple iPhone 13 256": 3099, "Apple iPhone 12 64": 2199, "Apple iPhone 11 128": 1999,
-  "Apple iPhone SE (2022) 64": 1799,
-  "Samsung Galaxy S24 Ultra 256": 5199, "Samsung Galaxy S24 256": 3699, "Samsung Galaxy S23 Ultra 256": 4999, "Samsung Galaxy S23 128": 3299,
-  "Samsung Galaxy S21 128": 2999, "Samsung Galaxy A55 128": 1699, "Samsung Galaxy A35 128": 1299, "Samsung Galaxy Z Flip5 256": 4099,
-  "Samsung Galaxy Z Fold5 256": 6999,
-  "Google Pixel 8 Pro 128": 3999, "Google Pixel 8 128": 2899, "Google Pixel 7a 128": 1899, "Google Pixel 7 128": 2499,
-  "OnePlus OnePlus 12 256": 3499, "OnePlus OnePlus 11 256": 2999,
-  "Xiaomi Xiaomi 14 512": 3499, "Xiaomi Xiaomi 13T Pro 512": 2999, "Xiaomi Redmi Note 13 Pro 256": 1299,
-  "Huawei P60 Pro 256": 4299, "Huawei nova 12 256": 1799, "Honor Magic6 Pro 512": 4499,
-};
-const newPrice = (brand: string, model: string, gb: number | null) => NEW_PRICES[`${brand} ${model} ${gb}`];
 
 const BOX = "العلبة الأصلية";
 const CABLE = "الكابل";
@@ -127,19 +126,19 @@ const CASE = "كفر";
 // Prices in SAR (converted to halalas on insert). The first four match the v1 seed and are kept.
 const LISTINGS: L[] = [
   // ---- v1 phones (kept) ----
-  { seller: "nile", brand: "Apple", model: "iPhone 13", storage: "128 GB", extra: { os_version: "17.5.1", battery_health: "89%" }, condition: "like_new", accessories: [BOX, CABLE], description: "استخدام نظيف مع كفر وحماية شاشة من أول يوم. ضمان فحص ٧ أيام.", price: 1599, qty: 14, delivery: true, fee: 25, color: "#2b4c7e", ai: true },
-  { seller: "nile", brand: "Apple", model: "iPhone 13", storage: "256 GB", extra: { os_version: "17.4" }, condition: "good", defects: "خدوش خفيفة على الإطار.", accessories: [CABLE], price: 1749, qty: 3, delivery: true, fee: 25, color: "#7a2b3c" },
-  { seller: "sara", brand: "Samsung", model: "Galaxy S21", storage: "128 GB", extra: { model_number: "SM-G991B", ram: "8 GB", os_version: "Android 14" }, condition: "fair", defects: "شرخ صغير في الزاوية السفلية للزجاج الخلفي. الشاشة سليمة تماماً.", accessories: [CHARGER], description: "البطارية ممتازة، الجهاز نظيف.", price: 899, qty: 1, delivery: false, fee: 0, color: "#3c3c46" },
+  { seller: "nile", brand: "Apple", model: "iPhone 13", storage: "128 GB", extra: { color: "Blue", os_version: "17.5.1", battery_health: "89%" }, condition: "like_new", accessories: [BOX, CABLE], description: "استخدام نظيف مع كفر وحماية شاشة من أول يوم. ضمان فحص ٧ أيام.", price: 1599, qty: 14, delivery: true, fee: 25, color: "#2b4c7e", ai: true },
+  { seller: "nile", brand: "Apple", model: "iPhone 13", storage: "256 GB", extra: { color: "(PRODUCT)RED", os_version: "17.4" }, condition: "good", defects: "خدوش خفيفة على الإطار.", accessories: [CABLE], price: 1749, qty: 3, delivery: true, fee: 25, color: "#7a2b3c" },
+  { seller: "sara", brand: "Samsung", model: "Galaxy S21", storage: "128 GB", extra: { color: "Phantom Gray", model_number: "SM-G991B", ram: "8 GB", os_version: "Android 14" }, condition: "fair", defects: "شرخ صغير في الزاوية السفلية للزجاج الخلفي. الشاشة سليمة تماماً.", accessories: [CHARGER], description: "البطارية ممتازة، الجهاز نظيف.", price: 899, qty: 1, delivery: false, fee: 0, color: "#3c3c46" },
   { seller: "sara", brand: "Google", model: "Pixel 7", storage: "128 GB", extra: { color: "Snow" }, condition: "good", accessories: [BOX, CHARGER, CABLE], price: 1099, qty: 1, delivery: true, fee: 20, color: "#e4e0d6" },
 
   // ---- متجر الجوالات (Riyadh): iPhone specialist, bulk stock ----
   { seller: "nile", brand: "Apple", model: "iPhone 16 Pro Max", storage: "256 GB", extra: { battery_health: "100%", color: "Desert Titanium" }, condition: "like_new", accessories: [BOX, CABLE], description: "مستخدم أسبوعين فقط، تم الاستبدال بلون آخر. ضمان أبل ساري.", price: 4699, qty: 2, delivery: true, fee: 0, color: "#bfa48f", ai: true },
   { seller: "nile", brand: "Apple", model: "iPhone 16 Pro", storage: "128 GB", extra: { color: "Natural Titanium" }, condition: "new", accessories: [BOX, CABLE], description: "جديد بالكرتونة، مختوم. فاتورة ضريبية.", price: 4399, qty: 3, delivery: true, fee: 0, color: "#c2bcb2" },
   { seller: "nile", brand: "Apple", model: "iPhone 15 Pro", storage: "256 GB", extra: { battery_health: "91%", color: "Natural Titanium" }, condition: "good", defects: "آثار استخدام خفيفة على الحواف.", accessories: [CABLE], price: 3299, qty: 4, delivery: true, fee: 25, color: "#a9a49b", ai: true },
-  { seller: "nile", brand: "Apple", model: "iPhone 14", storage: "128 GB", extra: { battery_health: "86%" }, condition: "good", accessories: [CABLE], description: "أجهزة مفحوصة بالكامل، البطارية فوق ٨٥٪.", price: 1899, qty: 6, delivery: true, fee: 25, color: "#2e3239" },
-  { seller: "nile", brand: "Apple", model: "iPhone 12", storage: "64 GB", extra: { battery_health: "81%" }, condition: "fair", defects: "خدش واضح على الشاشة لا يؤثر على اللمس.", accessories: [], price: 1099, qty: 2, delivery: true, fee: 25, color: "#e9e9eb" },
-  { seller: "nile", brand: "Apple", model: "iPhone 11", storage: "128 GB", extra: { battery_health: "84%" }, condition: "good", accessories: [CABLE], description: "سعر خاص عند شراء ٣ قطع أو أكثر.", price: 949, qty: 5, delivery: true, fee: 25, color: "#c9b8de" },
-  { seller: "nile", brand: "Apple", model: "iPhone SE (2022)", storage: "64 GB", extra: { battery_health: "95%" }, condition: "like_new", accessories: [BOX], price: 899, qty: 3, delivery: true, fee: 25, color: "#9e1b2c" },
+  { seller: "nile", brand: "Apple", model: "iPhone 14", storage: "128 GB", extra: { color: "Midnight", battery_health: "86%" }, condition: "good", accessories: [CABLE], description: "أجهزة مفحوصة بالكامل، البطارية فوق ٨٥٪.", price: 1899, qty: 6, delivery: true, fee: 25, color: "#2e3239" },
+  { seller: "nile", brand: "Apple", model: "iPhone 12", storage: "64 GB", extra: { color: "White", battery_health: "81%" }, condition: "fair", defects: "خدش واضح على الشاشة لا يؤثر على اللمس.", accessories: [], price: 1099, qty: 2, delivery: true, fee: 25, color: "#e9e9eb" },
+  { seller: "nile", brand: "Apple", model: "iPhone 11", storage: "128 GB", extra: { color: "Purple", battery_health: "84%" }, condition: "good", accessories: [CABLE], description: "سعر خاص عند شراء ٣ قطع أو أكثر.", price: 949, qty: 5, delivery: true, fee: 25, color: "#c9b8de" },
+  { seller: "nile", brand: "Apple", model: "iPhone SE (2022)", storage: "64 GB", extra: { color: "(PRODUCT)RED", battery_health: "95%" }, condition: "like_new", accessories: [BOX], price: 899, qty: 3, delivery: true, fee: 25, color: "#9e1b2c" },
 
   // ---- جوال بلس (Jeddah): Samsung first, also some iPhone and Xiaomi ----
   { seller: "jawal", brand: "Samsung", model: "Galaxy S24 Ultra", storage: "256 GB", extra: { ram: "12 GB", color: "Titanium Gray" }, condition: "like_new", accessories: [BOX, CABLE, "القلم"], description: "مع القلم الأصلي، بدون أي خدوش.", price: 3899, qty: 3, delivery: true, fee: 30, color: "#8b8a86", ai: true },
@@ -147,7 +146,7 @@ const LISTINGS: L[] = [
   { seller: "jawal", brand: "Samsung", model: "Galaxy S23 Ultra", storage: "256 GB", extra: { ram: "12 GB", color: "Green" }, condition: "good", defects: "خدش صغير قرب الكاميرا.", accessories: [CABLE], price: 2899, qty: 2, delivery: true, fee: 30, color: "#3f4f43" },
   { seller: "jawal", brand: "Samsung", model: "Galaxy S23", storage: "128 GB", extra: { color: "Cream" }, condition: "like_new", accessories: [BOX, CABLE], price: 1999, qty: 4, delivery: true, fee: 30, color: "#ece5d6" },
   { seller: "jawal", brand: "Samsung", model: "Galaxy A55", storage: "128 GB", extra: { color: "Awesome Navy" }, condition: "new", accessories: [BOX, CABLE], description: "جديد مختوم، ضمان الوكيل سنتين. خصم للكميات.", price: 1399, qty: 10, delivery: true, fee: 0, color: "#2c3550" },
-  { seller: "jawal", brand: "Samsung", model: "Galaxy A35", storage: "128 GB", extra: { color: "Ice Blue" }, condition: "like_new", accessories: [BOX], price: 949, qty: 6, delivery: true, fee: 0, color: "#c4d8e6" },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy A35", storage: "128 GB", extra: { color: "Awesome Iceblue" }, condition: "like_new", accessories: [BOX], price: 949, qty: 6, delivery: true, fee: 0, color: "#c4d8e6" },
   { seller: "jawal", brand: "Samsung", model: "Galaxy Z Flip5", storage: "256 GB", extra: { color: "Mint" }, condition: "good", accessories: [BOX, CABLE], price: 2199, qty: 1, delivery: true, fee: 30, color: "#cfe5d6" },
   { seller: "jawal", brand: "Samsung", model: "Galaxy Z Fold5", storage: "256 GB", extra: { color: "Icy Blue" }, condition: "fair", defects: "أثر خفيف على خط الطي الداخلي، لا يظهر والشاشة تعمل.", accessories: [BOX], price: 3499, qty: 1, delivery: true, fee: 30, color: "#b7c7d6" },
   { seller: "jawal", brand: "Apple", model: "iPhone 15", storage: "128 GB", extra: { battery_health: "96%", color: "Pink" }, condition: "like_new", accessories: [BOX, CABLE], price: 2799, qty: 3, delivery: true, fee: 30, color: "#f0cfd3" },
@@ -163,7 +162,7 @@ const LISTINGS: L[] = [
   { seller: "techhub", brand: "Xiaomi", model: "Xiaomi 14", storage: "512 GB", extra: { ram: "12 GB", color: "Jade Green" }, condition: "like_new", accessories: [BOX, CHARGER], price: 2499, qty: 2, delivery: true, fee: 0, color: "#6c8f7e" },
   { seller: "techhub", brand: "Xiaomi", model: "Xiaomi 13T Pro", storage: "512 GB", extra: { ram: "12 GB", color: "Alpine Blue" }, condition: "good", accessories: [CHARGER], price: 1799, qty: 2, delivery: true, fee: 0, color: "#5d7fa3" },
   { seller: "techhub", brand: "Honor", model: "Magic6 Pro", storage: "512 GB", extra: { ram: "12 GB", color: "Epi Green" }, condition: "like_new", accessories: [BOX, CHARGER], price: 3199, qty: 1, delivery: true, fee: 0, color: "#6b8a6f" },
-  { seller: "techhub", brand: "Apple", model: "iPhone 13", storage: "128 GB", extra: { battery_health: "83%" }, condition: "good", accessories: [CABLE], description: "مجدد ومفحوص، ضمان المتجر ٣ أشهر.", price: 1499, qty: 5, delivery: true, fee: 0, color: "#394c3f" },
+  { seller: "techhub", brand: "Apple", model: "iPhone 13", storage: "128 GB", extra: { color: "Green", battery_health: "83%" }, condition: "good", accessories: [CABLE], description: "مجدد ومفحوص، ضمان المتجر ٣ أشهر.", price: 1499, qty: 5, delivery: true, fee: 0, color: "#394c3f" },
   { seller: "techhub", brand: "Samsung", model: "Galaxy S23", storage: "128 GB", extra: { color: "Phantom Black" }, condition: "good", accessories: [CABLE], price: 1799, qty: 2, delivery: true, fee: 0, color: "#2b2b2e" },
 
   // ---- Private sellers ----
@@ -172,8 +171,24 @@ const LISTINGS: L[] = [
   { seller: "noura", brand: "Apple", model: "iPhone 13", storage: "128 GB", extra: { battery_health: "90%", color: "Pink" }, condition: "like_new", accessories: [BOX, CABLE, CASE], description: "استخدام بنت، نظيف جداً ومعه كفرين.", price: 1550, qty: 1, delivery: true, fee: 20, color: "#f3d6d8" },
   { seller: "noura", brand: "Huawei", model: "P60 Pro", storage: "256 GB", extra: { ram: "8 GB", color: "Rococo Pearl" }, condition: "good", accessories: [BOX, CHARGER], price: 1999, qty: 1, delivery: false, fee: 0, color: "#ece6dc" },
   { seller: "fahad", brand: "Samsung", model: "Galaxy S24 Ultra", storage: "256 GB", extra: { ram: "12 GB", color: "Titanium Violet" }, condition: "good", accessories: [CABLE], price: 3599, qty: 1, delivery: true, fee: 30, color: "#4d4559" },
-  { seller: "fahad", brand: "Apple", model: "iPhone 12", storage: "64 GB", condition: "for_parts", defects: "الشاشة مكسورة واللمس لا يعمل. اللوحة الأم سليمة والجهاز يشتغل.", accessories: [], description: "مناسب للمحلات أو لقطع الغيار.", price: 399, qty: 1, delivery: true, fee: 20, color: "#1f3b5c" },
+  { seller: "fahad", brand: "Apple", model: "iPhone 12", storage: "64 GB", extra: { color: "Blue" }, condition: "for_parts", defects: "الشاشة مكسورة واللمس لا يعمل. اللوحة الأم سليمة والجهاز يشتغل.", accessories: [], description: "مناسب للمحلات أو لقطع الغيار.", price: 399, qty: 1, delivery: true, fee: 20, color: "#1f3b5c" },
   { seller: "fahad", brand: "Huawei", model: "nova 12", storage: "256 GB", extra: { color: "Black" }, condition: "like_new", accessories: [BOX, CHARGER], price: 1199, qty: 1, delivery: true, fee: 20, color: "#1c1d20" },
+  // ---- v3: current models (2025–2026), with the maker's colours and warranties ----
+  { seller: "nile", brand: "Apple", model: "iPhone 18 Pro Max", storage: "256 GB", extra: { color: "Burgundy" }, condition: "new", accessories: [BOX, CABLE], description: "جديد مختوم، نسخة سعودية بفاتورة ضريبية.", price: 5899, qty: 4, delivery: true, fee: 0, color: "#5e2330", warranty: { months: 0, untilDays: 365 } },
+  { seller: "nile", brand: "Apple", model: "iPhone 18 Pro", storage: "256 GB", extra: { color: "Glacier", battery_health: "100%" }, condition: "like_new", accessories: [BOX, CABLE], description: "مفتوح للتجربة فقط، ضمان أبل سنة كاملة.", price: 5199, qty: 2, delivery: true, fee: 0, color: "#d5e0e6", warranty: { months: 0, untilDays: 350 } },
+  { seller: "nile", brand: "Apple", model: "iPhone 17 Pro Max", storage: "256 GB", extra: { color: "Cosmic Orange", battery_health: "97%" }, condition: "like_new", accessories: [BOX, CABLE], price: 4799, qty: 3, delivery: true, fee: 25, color: "#d7743a", warranty: { months: 0, untilDays: 160 } },
+  { seller: "nile", brand: "Apple", model: "iPhone 17 Pro", storage: "256 GB", extra: { color: "Deep Blue", battery_health: "95%" }, condition: "good", accessories: [CABLE], price: 4199, qty: 2, delivery: true, fee: 25, color: "#3a4a63", warranty: { months: 3 } },
+  { seller: "nile", brand: "Apple", model: "iPhone Air", storage: "256 GB", extra: { color: "Sky Blue", battery_health: "98%" }, condition: "like_new", accessories: [BOX], price: 3999, qty: 2, delivery: true, fee: 25, color: "#cfe0ea", warranty: { months: 0, untilDays: 200 } },
+  { seller: "nile", brand: "Apple", model: "iPhone 17", storage: "256 GB", extra: { color: "Sage", battery_health: "99%" }, condition: "like_new", accessories: [BOX, CABLE], price: 3599, qty: 5, delivery: true, fee: 25, color: "#bfcbb3" },
+  { seller: "jawal", brand: "Apple", model: "iPhone 17", storage: "256 GB", extra: { color: "Lavender" }, condition: "new", accessories: [BOX, CABLE], description: "جديد بالكرتونة.", price: 3999, qty: 6, delivery: true, fee: 30, color: "#d9cde6", warranty: { months: 0, untilDays: 365 } },
+  { seller: "jawal", brand: "Apple", model: "iPhone 17e", storage: "256 GB", extra: { color: "White" }, condition: "new", accessories: [BOX, CABLE], price: 3049, qty: 8, delivery: true, fee: 0, color: "#f2f2f0", warranty: { months: 0, untilDays: 365 } },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy S26 Ultra", storage: "256 GB", extra: { ram: "12 GB", color: "Cobalt Violet" }, condition: "new", accessories: [BOX, CABLE, "القلم"], description: "جديد مختوم، ضمان الوكيل سنتين.", price: 4699, qty: 5, delivery: true, fee: 0, color: "#4d4a6e", warranty: { months: 0, untilDays: 730 } },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy S26", storage: "256 GB", extra: { ram: "12 GB", color: "Sky Blue" }, condition: "like_new", accessories: [BOX, CABLE], price: 2899, qty: 3, delivery: true, fee: 30, color: "#bcd3e3", warranty: { months: 0, untilDays: 600 } },
+  { seller: "jawal", brand: "Samsung", model: "Galaxy S25 Ultra", storage: "256 GB", extra: { ram: "12 GB", color: "Titanium Silverblue" }, condition: "good", accessories: [CABLE], price: 3299, qty: 2, delivery: true, fee: 30, color: "#a9b6c4", warranty: { months: 6 } },
+  { seller: "techhub", brand: "Samsung", model: "Galaxy S25", storage: "256 GB", extra: { ram: "12 GB", color: "Navy" }, condition: "like_new", accessories: [BOX, CHARGER], price: 2399, qty: 2, delivery: true, fee: 0, color: "#2c3550", warranty: { months: 3 } },
+  { seller: "techhub", brand: "Samsung", model: "Galaxy Z Fold7", storage: "256 GB", extra: { ram: "12 GB", color: "Silver Shadow" }, condition: "like_new", accessories: [BOX], description: "شاشة الطي سليمة بدون أي أثر.", price: 5799, qty: 1, delivery: true, fee: 0, color: "#c8cacd", warranty: { months: 6 } },
+  { seller: "khalid", brand: "Apple", model: "iPhone 17 Pro Max", storage: "256 GB", extra: { color: "Silver", battery_health: "96%" }, condition: "like_new", accessories: [BOX, CABLE], description: "استخدام شهرين مع كفر وحماية.", price: 4599, qty: 1, delivery: false, fee: 0, color: "#e3e4e6", warranty: { months: 0, untilDays: 300 } },
+  { seller: "sara", brand: "Samsung", model: "Galaxy S26", storage: "256 GB", extra: { color: "White" }, condition: "good", accessories: [CABLE], price: 2649, qty: 1, delivery: true, fee: 20, color: "#eeeeec" },
 ];
 
 // Buyer offers (bids). Each is authorized through the sandbox, like a real card hold.
@@ -340,30 +355,40 @@ async function saveSample(file: string, data: Buffer) {
 // ---------------------------------------------------------------------------
 const specsOf = (l: L): Record<string, string> => ({ brand: l.brand, model: l.model, storage: l.storage, ...l.extra });
 
-/** Creates the product row if needed and records its new price. */
+/** Creates the product row if needed, with its new price. */
 async function upsertProduct(brand: string, model: string, gb: number | null) {
   const slug = productSlug("phone", brand, model, gb);
-  const np = newPrice(brand, model, gb);
+  // The new price comes from the device library (device-library/devices.json); syncLibraryPrices keeps it current.
   return tx(SYSTEM, async (db) => {
-    await db.query("INSERT INTO products (category, brand, model, storage_gb, slug) VALUES ('phone', $1, $2, $3, $4) ON CONFLICT (slug) DO NOTHING", [brand, model, gb, slug]);
-    if (np) await db.query("UPDATE products SET new_price_cents = $2 WHERE slug = $1", [slug, np * 100]);
+    await db.query(
+      "INSERT INTO products (category, brand, model, storage_gb, slug, new_price_cents) VALUES ('phone', $1, $2, $3, $4, $5) ON CONFLICT (slug) DO NOTHING",
+      [brand, model, gb, slug, libraryPriceCents("phone", brand, model, gb)],
+    );
     return (await one(db, "SELECT id FROM products WHERE slug = $1", [slug])).id as string;
   });
 }
 
-async function renderPhotos(l: L, listingId: string, ownerId: string, existing: { id: string; view: string; storage_key: string }[]) {
-  const look = lookFor(l.brand, l.model);
-  if (existing.length) {
-    for (const m of existing) {
-      const img = await processPhoto(await devicePhoto(look, m.view, l.color));
-      await storage.put(`${m.storage_key}/full.webp`, img.full);
-      await storage.put(`${m.storage_key}/thumb.webp`, img.thumb);
-    }
-    return;
+/** Real photos from device-library/images when there are any for this model and colour, else generated ones. */
+async function photosFor(l: L): Promise<{ view: string; data: Buffer }[]> {
+  const real = deviceImages("phone", l.brand, l.model, l.extra?.color);
+  if (real.length) {
+    // Files named after a photo step (front.jpg, back.jpg…) keep that step; the rest fill the steps in order.
+    const free = PHOTO_VIEWS.phone.map((v) => v.view).filter((v) => !real.some((f) => viewOfImage(f) === v));
+    return Promise.all(real.map(async (f) => ({ view: viewOfImage(f) ?? free.shift() ?? "other", data: await readFile(f) })));
   }
+  const look = lookFor(l.brand, l.model);
   const views = [...PHOTO_VIEWS.phone.map((v) => v.view), ...(l.defects ? ["damage"] : [])];
-  for (const [pos, view] of views.entries()) {
-    const img = await processPhoto(await devicePhoto(look, view, l.color));
+  return Promise.all(views.map(async (view) => ({ view, data: await devicePhoto(look, view, l.color) })));
+}
+
+async function renderPhotos(l: L, listingId: string, ownerId: string, existing: { id: string; storage_key: string }[]) {
+  // Refreshing replaces the listing's photos, so dropping new pictures into the library shows up on the next run.
+  for (const m of existing) {
+    await tx(SYSTEM, (db) => db.query("DELETE FROM media WHERE id = $1", [m.id]));
+    await storage.delete(m.storage_key);
+  }
+  for (const [pos, p] of (await photosFor(l)).entries()) {
+    const img = await processPhoto(p.data);
     const mediaId = crypto.randomUUID();
     await storage.put(`photos/${mediaId}/full.webp`, img.full);
     await storage.put(`photos/${mediaId}/thumb.webp`, img.thumb);
@@ -371,7 +396,7 @@ async function renderPhotos(l: L, listingId: string, ownerId: string, existing: 
       db.query(
         `INSERT INTO media (id, owner_id, listing_id, kind, view, storage_key, is_public, width, height, bytes, sha256, blur_score, is_blurry, position)
          VALUES ($1, $2, $3, 'photo', $4, $5, true, $6, $7, $8, $9, $10, false, $11)`,
-        [mediaId, ownerId, listingId, view, `photos/${mediaId}`, img.width, img.height, img.full.length, sha256(img.full), img.blurScore, pos],
+        [mediaId, ownerId, listingId, p.view, `photos/${mediaId}`, img.width, img.height, img.full.length, sha256(img.full), img.blurScore, pos],
       ),
     );
   }
@@ -413,8 +438,17 @@ async function seedListings(ids: Record<UserKey, string>) {
     let id: string;
     if (found) {
       id = found.id;
-      const media = await tx(SYSTEM, (db) => db.query("SELECT id, view, storage_key FROM media WHERE listing_id = $1 AND kind = 'photo'", [id]));
-      await renderPhotos(l, id, ids[l.seller], media.rows);
+      // The maker's colour name, for seeded phones from before colours were recorded.
+      if (l.extra?.color)
+        await tx(SYSTEM, (db) =>
+          db.query("UPDATE listings SET specs = specs || jsonb_build_object('color', $2::jsonb) WHERE id = $1 AND NOT specs ? 'color'", [
+            id, JSON.stringify({ value: l.extra!.color, source: "seller", confidence: "high", confirmed: true }),
+          ]),
+        );
+      if (refreshPhotos) {
+        const media = await tx(SYSTEM, (db) => db.query("SELECT id, storage_key FROM media WHERE listing_id = $1 AND kind = 'photo'", [id]));
+        await renderPhotos(l, id, ids[l.seller], media.rows);
+      }
       console.log(`kept:    ${title}`);
     } else {
       const qty = l.soldOut ? 0 : l.qty;
@@ -422,11 +456,14 @@ async function seedListings(ids: Record<UserKey, string>) {
         const row = await one(
           db,
           `INSERT INTO listings (seller_id, product_id, category, brand, model, title, specs, condition, defects, accessories, description, price_cents, currency,
-             quantity_total, quantity_available, city, pickup_available, delivery_available, delivery_fee_cents, delivery_days, status, listing_mode, published_at)
-           VALUES ($1,$2,'phone',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,true,$16,$17,$18,$19,$20, now() - make_interval(hours => $21)) RETURNING id`,
+             quantity_total, quantity_available, city, pickup_available, delivery_available, delivery_fee_cents, delivery_days, status, listing_mode, published_at,
+             warranty, warranty_until, warranty_months)
+           VALUES ($1,$2,'phone',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,true,$16,$17,$18,$19,$20, now() - make_interval(hours => $21),
+             $22, current_date + $23::int, $24) RETURNING id`,
           [ids[l.seller], productId, l.brand, l.model, title, specs, l.condition, l.defects ?? "", l.accessories, l.description ?? "",
            l.price * 100, config.CURRENCY, Math.max(l.qty, 1), qty, seller.city, l.delivery, l.fee * 100, l.days ?? (l.seller === "techhub" ? 2 : 3),
-           l.soldOut ? "sold_out" : "active", l.ai ? "ai" : "manual", n * 5 + (n % 3)],
+           l.soldOut ? "sold_out" : "active", l.ai ? "ai" : "manual", n * 5 + (n % 3),
+           l.warranty?.untilDays ? "manufacturer" : l.warranty?.months ? "seller" : "none", l.warranty?.untilDays ?? null, l.warranty?.untilDays ? null : (l.warranty?.months || null)],
         );
         return row.id as string;
       });
@@ -498,7 +535,7 @@ async function main() {
 
   const state = await tx(SYSTEM, (db) => one(db, "SELECT (SELECT value FROM settings WHERE key = 'seeded') AS seeded, (SELECT value FROM settings WHERE key = 'seed_version') AS version"));
   const version = state?.version != null ? Number(state.version) : state?.seeded ? 1 : 0;
-  if (version >= SEED_VERSION && !process.argv.includes("--refresh-photos")) {
+  if (version >= SEED_VERSION && !refreshPhotos) {
     console.log(`Already seeded (v${version}). To start over: docker compose down -v && docker compose up -d db && npm run migrate && npm run seed`);
     return;
   }
@@ -527,6 +564,7 @@ async function main() {
 
   // Seeded phones join the store catalog as visible tabs, ordered by how many listings each has.
   await syncCatalog();
+  await syncLibraryPrices();
 
   await tx(SYSTEM, async (db) => {
     await db.query("INSERT INTO settings (key, value) VALUES ('seeded', $1) ON CONFLICT (key) DO NOTHING", [{ at: new Date().toISOString() }]);

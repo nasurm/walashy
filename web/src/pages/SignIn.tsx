@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { api, ApiError } from "../lib/api";
 import { useAppConfig } from "../lib/appConfig";
 import { suggestEmails } from "../lib/emailDomains";
@@ -15,7 +15,9 @@ export function SignIn() {
   const { phoneSignIn } = useAppConfig();
   const nav = useNavigate();
   const [params] = useSearchParams();
-  const next = params.get("next")?.startsWith("/") ? params.get("next")! : "/";
+  // Only a path on this site: "//host" and "/\host" would leave it.
+  const wanted = params.get("next") ?? "";
+  const next = /^\/(?![/\\])/.test(wanted) ? wanted : "/";
   // E-mail is the default way to register and sign in; a mobile number still works.
   const [method, setMethod] = useState<Method>("email");
   const [contact, setContact] = useState("");
@@ -162,6 +164,9 @@ export function SignIn() {
           </>
         )}
       </form>
+      <p className="small muted" style={{ marginTop: "var(--s4)" }}>
+        {t("signin.agree")} <Link to="/terms">{t("info.terms")}</Link> · <Link to="/privacy">{t("info.privacy")}</Link>
+      </p>
     </div>
   );
 }

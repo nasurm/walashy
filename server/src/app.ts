@@ -15,6 +15,9 @@ import { localeOf } from "./http.js";
 import { adminRoutes, health } from "./modules/admin.js";
 import { adminInsightRoutes } from "./modules/admin-insights.js";
 import { adminCatalogRoutes } from "./modules/admin-catalog.js";
+import { supportRoutes } from "./modules/support.js";
+import { renderPage, seoRoutes } from "./modules/seo.js";
+import { privacyRoutes } from "./modules/privacy.js";
 import { bannerRoutes } from "./modules/banners.js";
 import { authRoutes } from "./modules/auth.js";
 import { profileRoutes } from "./modules/profile.js";
@@ -68,7 +71,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     reply.header("Permissions-Policy", "camera=(self), geolocation=(), microphone=()");
     reply.header(
       "Content-Security-Policy",
-      "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'",
+      "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'",
     );
     if (!isDev) reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
 
@@ -79,7 +82,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     // also SameSite=Lax. Webhooks are authenticated by signature instead.
     const unsafe = !["GET", "HEAD", "OPTIONS"].includes(req.method);
     if (unsafe && !req.url.startsWith("/api/webhooks/")) {
-      const origin = req.headers.origin ?? (req.headers.referer ? new URL(req.headers.referer).origin : undefined);
+      const origin = req.headers.origin ?? refererOrigin(req.headers.referer);
       const self = `${req.protocol}://${req.headers.host}`;
       if (origin && origin !== self && !allowedOrigins.includes(origin)) {
         throw new AppError(403, "bad_origin", "Request blocked: unexpected origin.");
@@ -157,6 +160,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(adminInsightRoutes);
   await app.register(adminCatalogRoutes);
   await app.register(bannerRoutes);
+  await app.register(supportRoutes);
+  await app.register(seoRoutes);
+  await app.register(privacyRoutes);
 
   // Production: serve the built web app, with an SPA fallback for client-side routes.
   const webDist = path.resolve(config.WEB_DIST);
@@ -164,20 +170,33 @@ export async function buildApp(): Promise<FastifyInstance> {
     await app.register(fastifyStatic, {
       root: webDist,
       wildcard: false,
+      // "/" is rendered like every other page (with its own head), not served as the bare index.html.
+      index: false,
       setHeaders: (res, file) => {
         res.header("Cache-Control", file.includes(`${path.sep}assets${path.sep}`) ? "public, max-age=31536000, immutable" : "no-cache");
       },
     });
-    app.setNotFoundHandler((req, reply) => {
+    app.setNotFoundHandler(async (req, reply) => {
       if (req.method !== "GET" || req.url.startsWith("/api/") || req.url.startsWith("/media/")) {
         return reply.code(404).send({ error: { code: "not_found", message: translateError("Not found.", localeOf(req)) } });
       }
       reply.header("Cache-Control", "no-cache");
-      return reply.sendFile("index.html");
+      // App routes are real pages: 200, so search engines index them (unknown listings carry noindex instead).
+      return reply.code(200).type("text/html; charset=utf-8").send(await renderPage(req.url));
     });
   }
 
   return app;
+}
+
+/** The origin of a Referer header; a malformed one counts as a foreign origin rather than crashing the request. */
+function refererOrigin(referer: string | undefined): string | undefined {
+  if (!referer) return undefined;
+  try {
+    return new URL(referer).origin;
+  } catch {
+    return "null";
+  }
 }
 
 /** Error monitoring adapter: structured log always; optional webhook (e.g. a Sentry/Slack relay). */

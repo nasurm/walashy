@@ -20,6 +20,8 @@ import { Inbox, Thread } from "./pages/Inbox";
 import { Account, Favorites, Notifications } from "./pages/Account";
 import { Welcome } from "./pages/Welcome";
 import { SellerPage } from "./pages/Seller";
+import { ReportProblem, SupportList, SupportThread } from "./pages/Support";
+import { AboutPage, ContactPage, Footer, HelpPage, PrivacyPage, ReturnsPage, TermsPage } from "./pages/info/Info";
 
 const Admin = lazy(() => import("./pages/admin/Admin"));
 
@@ -84,6 +86,8 @@ function Shell() {
   const { count } = useCart();
   const loc = useLocation();
   const inAdmin = loc.pathname.startsWith("/admin");
+  // Screens with their own pinned bar at the bottom (chat composer, sell steps, payment) skip the footer.
+  const showFooter = !inAdmin && !/^\/(inbox\/|sell\/|checkout\/|signin)/.test(loc.pathname);
   const [scrolled, setScrolled] = useState(false);
   const [hidden, setHidden] = useState(false);
   useEffect(() => {
@@ -167,11 +171,21 @@ function Shell() {
             <Route path="/account" element={<Account />} />
             <Route path="/favorites" element={<Favorites />} />
             <Route path="/notifications" element={<Notifications />} />
+            <Route path="/orders/:id/problem" element={<ReportProblem />} />
+            <Route path="/support" element={<SupportList />} />
+            <Route path="/support/:id" element={<SupportThread />} />
+            <Route path="/help" element={<HelpPage />} />
+            <Route path="/about" element={<AboutPage />} />
+            <Route path="/contact" element={<ContactPage />} />
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/returns" element={<ReturnsPage />} />
             <Route path="/admin/*" element={<Admin />} />
             <Route path="*" element={<Browse />} />
           </Routes>
           </div>
         </Suspense>
+        {showFooter && <Footer />}
       </main>
 
       {!inAdmin && (

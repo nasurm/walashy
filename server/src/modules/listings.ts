@@ -7,7 +7,8 @@ import { signMediaUrl, storage } from "../adapters/storage/index.js";
 import { config } from "../config.js";
 import { audit } from "../lib/audit.js";
 import { invalidateCatalog } from "../lib/cache.js";
-import { sha256 } from "../lib/crypto.js";
+import { encrypt, lookupHash, sha256 } from "../lib/crypto.js";
+import { parseImei } from "../lib/imei.js";
 import { normalizeDigits } from "../lib/text.js";
 import { many, one, tx, type Db } from "../lib/db.js";
 import { AppError, badRequest, conflict, notFound } from "../lib/errors.js";
@@ -30,6 +31,7 @@ import {
   type Specs,
 } from "./listing-rules.js";
 import { openCategories, resolveModel } from "../lib/taxonomy.js";
+import { findDevice, libraryPriceCents, matchColor } from "../lib/device-library.js";
 
 const ownedListing = async (db: Db, id: string, userId: string) => {
   const l = await one(db, "SELECT * FROM listings WHERE id = $1 AND seller_id = $2 AND status <> 'removed' FOR UPDATE", [id, userId]);
@@ -81,6 +83,8 @@ export async function sellerListingView(db: Db, id: string) {
       maxQuantity: l.auto_accept_max_quantity,
     },
     moderationNote: l.moderation_note,
+    imeiLast4: l.imei_last4,
+    warranty: warrantyView(l),
     photos: photos.map((m) => mediaView(m, true)),
     aboutImage: media.filter((m) => m.kind === "about").map((m) => mediaView(m, true))[0] ?? null,
     photoSteps: [...PHOTO_VIEWS[category], DAMAGE_VIEW],
@@ -90,6 +94,19 @@ export async function sellerListingView(db: Db, id: string) {
     fees,
     publishedAt: l.published_at,
   };
+}
+
+/** YYYY-MM-DD in the server's time zone; node-postgres reads date columns as local midnight, so this round-trips. */
+const localDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+/** A listing's warranty as buyers see it; a maker's warranty that has run out counts as none. */
+export function warrantyView(l: { warranty: string; warranty_until: string | Date | null; warranty_months: number | null }) {
+  if (l.warranty === "seller" && l.warranty_months) return { type: "seller" as const, months: l.warranty_months, until: null };
+  if (l.warranty === "manufacturer" && l.warranty_until) {
+    const until = typeof l.warranty_until === "string" ? l.warranty_until.slice(0, 10) : localDate(l.warranty_until);
+    if (until >= localDate(new Date())) return { type: "manufacturer" as const, until, months: null };
+  }
+  return null;
 }
 
 export type ReadyProblem = { code: string; field?: string; view?: string; value?: string; message: string };
@@ -104,6 +121,10 @@ function readiness(view: Awaited<ReturnType<typeof sellerListingView>>): ReadyPr
   if (!view.city) problems.push({ code: "city_missing", message: "Add your city." });
   if (!view.pickupAvailable && !view.deliveryAvailable) problems.push({ code: "fulfillment_missing", message: "Offer pickup, delivery, or both." });
   for (const v of view.missingViews) problems.push({ code: "photo_missing", view: v.view, message: `Add a photo: ${v.label.toLowerCase()}.` });
+  const color = view.specs.color?.value;
+  const device = color && findDevice(view.category, view.specs.brand?.value ?? "", view.specs.model?.value ?? "");
+  if (device && device.colors.length && !matchColor(device, color))
+    problems.push({ code: "spec_color", field: "color", value: color, message: `Choose one of the colours the ${device.name} comes in.` });
   return problems;
 }
 
@@ -123,6 +144,13 @@ const listingPatch = z
     deliveryAvailable: z.boolean(),
     deliveryFeeCents: z.number().int().min(0).max(10_000_00),
     deliveryDays: z.number().int().min(0).max(60),
+    // The phone's IMEI (dial *#06#). Stored encrypted; buyers see only that one is recorded. null removes it.
+    imei: z.string().trim().max(40).nullable(),
+    warranty: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("none") }),
+      z.object({ type: z.literal("manufacturer"), until: z.iso.date() }),
+      z.object({ type: z.literal("seller"), months: z.number().int().min(1).max(24) }),
+    ]),
   })
   .partial();
 
@@ -172,6 +200,8 @@ export async function listingRoutes(app: FastifyInstance) {
           autoAcceptEnabled: r.auto_accept_enabled,
           bestOfferCents: r.best_offer_cents,
           coverUrl: r.cover_id ? signMediaUrl(r.cover_id, "thumb") : null,
+          // What it is, so the sell form can offer "list another one of these" in one tap.
+          device: r.specs?.brand?.value && r.specs?.model?.value ? { brand: r.specs.brand.value, model: r.specs.model.value } : null,
           createdAt: r.created_at,
         })),
       };
@@ -210,6 +240,42 @@ export async function listingRoutes(app: FastifyInstance) {
           if (looksLikeIdentifier(v)) throw badRequest("Don't include IMEI, serial numbers or contact details. Buyers never need them.");
           if (!v) delete specs[key];
           else specs[key] = { value: v, source: "seller", confirmed: true };
+        }
+      }
+      // A colour must be one the maker sells this model in (when the device library lists them); stored by its English name.
+      if (typeof body.specs?.color === "string" && specs.color?.value) {
+        const device = findDevice(l.category, specs.brand?.value ?? "", specs.model?.value ?? "");
+        if (device?.colors.length) {
+          const c = matchColor(device, specs.color.value);
+          if (!c) throw badRequest(`The ${device.name} comes in ${device.colors.map((x) => x.en).join(", ")}. Choose one of these.`);
+          specs.color = { ...specs.color, value: c.en };
+        }
+      }
+      if (body.warranty) {
+        const w = body.warranty;
+        if (w.type === "manufacturer" && w.until < localDate(new Date())) throw badRequest("That warranty has already ended.");
+        await db.query("UPDATE listings SET warranty = $2, warranty_until = $3, warranty_months = $4 WHERE id = $1", [
+          id, w.type, w.type === "manufacturer" ? w.until : null, w.type === "seller" ? w.months : null,
+        ]);
+      }
+      if (body.imei !== undefined) {
+        if (body.imei === null || body.imei === "") {
+          await db.query("UPDATE listings SET imei_enc = NULL, imei_hash = NULL, imei_last4 = NULL WHERE id = $1", [id]);
+        } else {
+          const imei = parseImei(body.imei);
+          if (!imei) throw badRequest("This IMEI isn't valid. Dial *#06# on the phone to see it: 15 digits.");
+          const hash = lookupHash(`imei:${imei}`);
+          // The same phone can't be on sale by two sellers at once; staff are told when someone tries.
+          const clash = await one(
+            db,
+            "SELECT 1 FROM listings WHERE imei_hash = $1 AND seller_id <> $2 AND status IN ('active', 'paused', 'sold_out', 'draft') LIMIT 1",
+            [hash, u.id],
+          );
+          if (clash) {
+            await audit(db, { actorId: u.id, actorType: "user", action: "listing.imei_clash", targetType: "listing", targetId: id, ip: req.ip, requestId: req.id });
+            throw conflict("Another seller has listed a phone with this IMEI. If it's yours, contact support.");
+          }
+          await db.query("UPDATE listings SET imei_enc = $2, imei_hash = $3, imei_last4 = $4 WHERE id = $1", [id, encrypt(imei), hash, imei.slice(-4)]);
         }
       }
       for (const t of [body.description, body.defects]) {
@@ -265,8 +331,8 @@ export async function listingRoutes(app: FastifyInstance) {
       // A phone staff haven't added yet joins the catalog hidden, waiting for their review.
       const modelId = await resolveModel(db, l.category, specs.brand.value, specs.model.value, "suggest");
       await db.query(
-        `INSERT INTO products (category, brand, model, storage_gb, slug, catalog_model_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (slug) DO NOTHING`,
-        [l.category, specs.brand.value, specs.model.value, sgb, slug, modelId],
+        `INSERT INTO products (category, brand, model, storage_gb, slug, catalog_model_id, new_price_cents) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (slug) DO NOTHING`,
+        [l.category, specs.brand.value, specs.model.value, sgb, slug, modelId, libraryPriceCents(l.category, specs.brand.value, specs.model.value, sgb)],
       );
       const product = await one(db, "SELECT id FROM products WHERE slug = $1", [slug]);
       await db.query(
@@ -369,6 +435,8 @@ export async function listingRoutes(app: FastifyInstance) {
       ],
       "Too many uploads. Try again in a while.",
     );
+    // Check the listing before decoding anything: image processing is the expensive part.
+    await tx(actorOf(req), (db) => ownedListing(db, id, u.id));
     const buf = await readUpload(req);
     const img = await processPhoto(buf);
     const mediaId = randomUUID();
@@ -437,6 +505,7 @@ export async function listingRoutes(app: FastifyInstance) {
       ],
       "You've reached today's limit for reading screenshots. Enter the details yourself instead.",
     );
+    await tx(actorOf(req), (db) => ownedListing(db, id, u.id));
     const buf = await readUpload(req);
     const png = await normaliseForOcr(buf);
     const mediaId = randomUUID();

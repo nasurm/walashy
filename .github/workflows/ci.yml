@@ -13,7 +13,7 @@ jobs:
     name: Secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0 }
       # The gitleaks CLI over the whole history (the same command works locally). Unlike gitleaks-action it needs
       # no extra token permissions on pull requests. Known false positives live in .gitleaksignore.
@@ -34,8 +34,8 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U walashy" --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - name: Create the least-privilege runtime role

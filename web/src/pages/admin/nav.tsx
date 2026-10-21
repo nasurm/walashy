@@ -48,6 +48,7 @@ export function useNavGroups(role: string): Group[] {
     {
       title: "nav.operations",
       items: [
+        { to: "/admin/support", label: "support", badge: c.open_support },
         { to: "/admin/moderation", label: "moderation", badge: (c.open_reports ?? 0) + (c.pending_verifications ?? 0) },
         { to: "/admin/listings", label: "listings" },
         { to: "/admin/catalog", label: "catalog", badge: c.catalog_review },
