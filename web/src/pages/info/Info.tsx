@@ -126,6 +126,7 @@ export function Footer() {
     <footer className="site-footer">
       <nav aria-label={t("info.more")}>
         {INFO_LINKS.map((l) => <Link key={l.to} to={l.to}>{t(l.key)}</Link>)}
+        <a href="https://nassirmajed.sa">{t("info.portfolio")}</a>
       </nav>
       <div className="small muted">
         © {new Date().getFullYear()} {COMPANY.nameEn}
