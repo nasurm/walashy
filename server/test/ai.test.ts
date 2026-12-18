@@ -106,27 +106,28 @@ describe("AI-assisted draft from an About screen", () => {
   });
 
   it("falls back to the local reader when the AI provider errors", async () => {
-    const { ClaudeExtractor } = await import("../src/adapters/ai/claude.js");
+    const { HubExtractor } = await import("../src/adapters/ai/hub.js");
     const ai = await import("../src/adapters/ai/index.js");
-    // Simulate an outage: the Claude extractor throws.
-    const spy = ClaudeExtractor.prototype.extract;
-    ClaudeExtractor.prototype.extract = async () => {
+    // Simulate an outage: the hub extractor throws.
+    const spy = HubExtractor.prototype.extract;
+    HubExtractor.prototype.extract = async () => {
       throw new Error("simulated provider outage");
     };
     try {
       const seller = await login();
       const id = await startDraft(seller);
-      await ownerQuery("UPDATE ai_extractions SET provider = 'claude' WHERE listing_id = $1", [id]);
+      await ownerQuery("UPDATE ai_extractions SET provider = 'hub' WHERE listing_id = $1", [id]);
       await seller.upload(`/api/listings/${id}/about`, await aboutScreenshot(IPHONE_ABOUT), "about.png");
-      await ownerQuery("UPDATE ai_extractions SET provider = 'claude' WHERE listing_id = $1", [id]);
+      await ownerQuery("UPDATE ai_extractions SET provider = 'hub' WHERE listing_id = $1", [id]);
       await drainJobs();
       const r = (await seller.req("GET", `/api/listings/${id}/ai`)).json;
       expect(r.ai.status).toBe("done");
       expect(r.ai.notes.join(" ")).toMatch(/basic reader/);
       expect(r.specs.model.value).toBe("iPhone 13");
-      expect(ai.getExtractor("claude")?.name).toBe("claude");
+      expect(ai.getExtractor("hub")?.name).toBe("hub");
+      expect(ai.getExtractor("claude")?.name).toBe("hub");
     } finally {
-      ClaudeExtractor.prototype.extract = spy;
+      HubExtractor.prototype.extract = spy;
     }
   });
 

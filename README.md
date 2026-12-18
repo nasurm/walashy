@@ -52,7 +52,7 @@ everything around the deal:
 | Payments | **None, by design.** Buyers pay sellers directly. Walashy records the agreed price both sides confirmed. |
 | Direct contact (WhatsApp / calls) | **Working**: opens `wa.me` with a prefilled message about the listing, or shows the number for a call. No WhatsApp Business API is used. |
 | Deals, bill of sale, reviews, alerts, price guide, trust, seller insights | **Working** |
-| AI listing assistant | **Working offline**: local OCR (English + Arabic) blacks out IMEI/serial/account details, then rules extract specs. The Claude adapter (`AI_PROVIDER=claude`) is implemented but was not exercised against the live API here (no key); failures fall back to the local reader. |
+| AI listing assistant | **Working offline**: local OCR (English + Arabic) blacks out IMEI/serial/account details, then rules extract specs. The AI reader (`AI_PROVIDER=hub`) goes through the AI hub with this app's key (`AI_HUB_KEY`), like every AI call in the owner's projects; it was not exercised against the live hub here (no key). Failures fall back to the local reader. |
 | Search, favourites, reports, admin panel | **Working** |
 | Media storage | Private local disk with signed URLs; the S3/CDN adapter is the next step. |
 | Error monitoring | Structured logs plus an optional error webhook; no Sentry SDK. |
