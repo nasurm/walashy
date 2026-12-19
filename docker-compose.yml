@@ -30,6 +30,7 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+    mem_limit: 512m # a cap keeps one runaway from starving the shared server
 
   api:
     profiles: ["app"]
@@ -56,6 +57,7 @@ services:
       timeout: 3s
       retries: 6
     restart: unless-stopped
+    mem_limit: 384m
 
   worker:
     profiles: ["app"]
@@ -70,6 +72,7 @@ services:
       db: { condition: service_healthy }
       api: { condition: service_healthy }
     restart: unless-stopped
+    mem_limit: 384m
 
   # Public HTTPS on walashy.com through a Cloudflare Tunnel: no open ports; TLS terminates at Cloudflare and the
   # app sees one trusted proxy hop. Hostnames (walashy.com, www → http://api:8080) are set in the Cloudflare dashboard.
@@ -83,6 +86,7 @@ services:
     depends_on:
       api: { condition: service_healthy }
     restart: unless-stopped
+    mem_limit: 128m
 
   # The previous ngrok address, kept as a fallback: docker compose --profile app --profile ngrok up -d
   ngrok:
@@ -96,6 +100,7 @@ services:
     depends_on:
       api: { condition: service_healthy }
     restart: unless-stopped
+    mem_limit: 128m
 
 volumes:
   pgdata:
