@@ -256,7 +256,7 @@ export async function adminRoutes(app: FastifyInstance) {
     );
     return {
       settings: Object.fromEntries(rows.map((r) => [r.key, r.value])),
-      ai: { provider: config.AI_PROVIDER, model: config.AI_PROVIDER === "claude" ? config.AI_MODEL : null, todayCostMicroUsd: aiToday.cost, todayCalls: aiToday.calls },
+      ai: { provider: config.AI_PROVIDER, model: config.AI_PROVIDER === "hub" ? config.AI_MODEL : null, todayCostMicroUsd: aiToday.cost, todayCalls: aiToday.calls },
       currency: config.CURRENCY,
     };
   });

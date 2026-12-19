@@ -59,10 +59,12 @@ const schema = z.object({
   // Limits on revealing sellers' WhatsApp numbers or phone numbers, per buyer per day.
   CONTACT_REVEALS_PER_DAY: z.coerce.number().int().min(1).max(1000).default(40),
 
-  AI_PROVIDER: z.enum(["local", "claude", "off"]).default("local"),
-  ANTHROPIC_API_KEY: z.string().optional(),
-  AI_MODEL: z.string().default("claude-opus-5-5"),
-  AI_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+  // local = offline OCR + rules; hub = the AI hub (vision); off = manual only. "claude" (the old direct option) means hub.
+  AI_PROVIDER: z.preprocess((v) => (v === "claude" ? "hub" : v), z.enum(["local", "hub", "off"]).default("local")),
+  AI_HUB_URL: z.string().url().default("https://qwen.nassirmajed.sa/v1"),
+  AI_HUB_KEY: z.string().optional(),
+  // "auto" lets the hub's order for this app pick the model.
+  AI_MODEL: z.string().default("auto"),
   AI_TIMEOUT_MS: z.coerce.number().int().default(45_000),
   AI_DAILY_BUDGET_CENTS: z.coerce.number().int().default(500),
   AI_USER_DAILY_LIMIT: z.coerce.number().int().default(20),
@@ -120,8 +122,8 @@ function load(): Config {
     console.error("DATA_ENCRYPTION_KEY must be 32 bytes, base64-encoded (openssl rand -base64 32).");
     process.exit(1);
   }
-  if (cfg.AI_PROVIDER === "claude" && !cfg.ANTHROPIC_API_KEY) {
-    console.warn("AI_PROVIDER=claude but ANTHROPIC_API_KEY is not set; the SDK will try other credential sources.");
+  if (cfg.AI_PROVIDER === "hub" && !cfg.AI_HUB_KEY) {
+    console.warn("AI_PROVIDER=hub but AI_HUB_KEY is not set; listings will use the local reader.");
   }
   return cfg;
 }

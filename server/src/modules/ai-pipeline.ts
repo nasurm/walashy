@@ -35,7 +35,7 @@ const MSG = {
  * The AI never publishes, prices or confirms anything; the seller does.
  */
 export async function runExtraction(extractionId: string): Promise<void> {
-  const ctx: { media_id: string; listing_id: string; seller_id: string; provider: "local" | "claude" | "off"; key: string; category: "phone" | "laptop"; locale: "en" | "ar" } | null = await tx(SYSTEM, async (db) => {
+  const ctx: { media_id: string; listing_id: string; seller_id: string; provider: string; key: string; category: "phone" | "laptop"; locale: "en" | "ar" } | null = await tx(SYSTEM, async (db) => {
     const ex = await one(
       db,
       `UPDATE ai_extractions SET status = 'processing' WHERE id = $1 AND status IN ('queued', 'processing')
@@ -82,7 +82,7 @@ export async function runExtraction(extractionId: string): Promise<void> {
   // 2. Extraction, within budget, with a local fallback so the seller is never stuck.
   const notes: string[] = [];
   let extractor = getExtractor(ctx.provider) ?? localExtractor;
-  if (extractor.name === "claude" && !(await withinBudget())) {
+  if (extractor.name === "hub" && !(await withinBudget())) {
     extractor = localExtractor;
     notes.push(MSG.budget[ctx.locale]);
   }
