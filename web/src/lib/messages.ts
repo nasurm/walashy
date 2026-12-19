@@ -12,6 +12,7 @@ export const M = {
   // Information pages and footer
   "info.help": ["Help", "المساعدة"],
   "info.about": ["About Walashy", "عن Walashy"],
+  "info.portfolio": ["Nassir Majed's projects", "مشاريع ناصر ماجد"],
   "info.terms": ["Terms and conditions", "الشروط والأحكام"],
   "info.privacy": ["Privacy policy", "سياسة الخصوصية"],
   "info.safety": ["Buying and selling safely", "الشراء والبيع بأمان"],
